@@ -57,6 +57,28 @@ const tabs: { id: TabId; label: string; icon: ComponentType<{ size?: number; str
 
 const weekdayLabels = ["日", "月", "火", "水", "木", "金", "土"];
 
+function useLockViewportGestures() {
+  useEffect(() => {
+    const preventGesture = (event: Event) => event.preventDefault();
+    const preventMultiTouch = (event: TouchEvent) => {
+      if (event.touches.length > 1) event.preventDefault();
+    };
+
+    // iOS Safariはviewport設定だけではピンチ操作を許す場合がある。
+    document.addEventListener("gesturestart", preventGesture, { passive: false });
+    document.addEventListener("gesturechange", preventGesture, { passive: false });
+    document.addEventListener("gestureend", preventGesture, { passive: false });
+    document.addEventListener("touchmove", preventMultiTouch, { passive: false });
+
+    return () => {
+      document.removeEventListener("gesturestart", preventGesture);
+      document.removeEventListener("gesturechange", preventGesture);
+      document.removeEventListener("gestureend", preventGesture);
+      document.removeEventListener("touchmove", preventMultiTouch);
+    };
+  }, []);
+}
+
 function Avatar({ member, size = "normal" }: { member: Member; size?: "small" | "normal" | "large" }) {
   return <span className={`avatar avatar-${member.color} avatar-${size}`}>{member.photoUrl ? <img src={member.photoUrl} alt="" /> : member.initials}</span>;
 }
@@ -555,6 +577,7 @@ function AccessScreen({ kind }: { kind: "login" | "pending" | "loading" | "error
 export default function App() {
   const { status, error, currentMember } = useAppData();
   const [activeTab, setActiveTab] = useState<TabId>("home");
+  useLockViewportGestures();
 
   if (status === "loading") return <AccessScreen kind="loading" />;
   if (status === "signedOut") return <AccessScreen kind="login" />;
@@ -575,7 +598,7 @@ export default function App() {
         <nav className="bottom-nav" aria-label="メインメニュー">
           {tabs.map((tab) => {
             const Icon = tab.icon;
-            return <button key={tab.id} className={activeTab === tab.id ? "active" : ""} onClick={() => setActiveTab(tab.id)}><span><Icon size={21} strokeWidth={activeTab === tab.id ? 2.5 : 2} /></span><small>{tab.label}</small></button>;
+            return <button key={tab.id} aria-current={activeTab === tab.id ? "page" : undefined} className={activeTab === tab.id ? "active" : ""} onClick={() => setActiveTab(tab.id)}><span><Icon size={21} strokeWidth={activeTab === tab.id ? 2.5 : 2} /></span><small>{tab.label}</small></button>;
           })}
         </nav>
         {currentMember && !currentMember.profileCompleted && <ProfileEditor required />}

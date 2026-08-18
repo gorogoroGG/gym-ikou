@@ -17,14 +17,18 @@
 }
 
 * { box-sizing: border-box; }
-html, body, #root { min-height: 100%; margin: 0; }
-body { background: #dedbd3; }
-button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+html, body, #root { width: 100%; height: 100%; min-height: 0; margin: 0; overflow: hidden; }
+html, body { overscroll-behavior: none; touch-action: pan-y; }
+body { position: fixed; inset: 0; background: #dedbd3; }
+button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-tap-highlight-color: transparent; }
 button:disabled { cursor: wait; opacity: .55; }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 h1, h2, h3, p { margin: 0; }
 
 .app-stage {
-  min-height: 100vh;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
   display: grid;
   place-items: center;
   padding: 24px;
@@ -35,9 +39,11 @@ h1, h2, h3, p { margin: 0; }
 
 .phone-shell {
   width: min(100%, 430px);
-  height: min(900px, calc(100vh - 48px));
-  min-height: 680px;
+  height: min(900px, calc(100dvh - 48px));
+  min-height: min(680px, calc(100dvh - 48px));
   position: relative;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   overflow: hidden;
   background: var(--paper);
   border: 1px solid #b8b4ab;
@@ -47,13 +53,17 @@ h1, h2, h3, p { margin: 0; }
 
 .status-spacer { height: 14px; }
 .screen-wrap {
-  height: calc(100% - 14px);
+  min-width: 0;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
   animation: appear .18s ease-out;
 }
 .screen-wrap::-webkit-scrollbar { display: none; }
-.screen { min-height: 100%; padding: 17px 22px 108px; }
+.screen { min-height: 100%; padding: 17px 22px 30px; }
 @keyframes appear { from { opacity: .55; } to { opacity: 1; } }
 
 .eyebrow {
@@ -261,20 +271,20 @@ h1, h2, h3, p { margin: 0; }
 .mini-stats strong small { color: var(--muted); font-size: 9px; margin-left: 1px; }
 
 .bottom-nav {
-  height: 82px;
-  position: absolute;
+  width: 100%;
+  min-height: 72px;
+  height: calc(50px + max(12px, env(safe-area-inset-bottom)));
+  position: relative;
   z-index: 20;
-  left: 0;
-  right: 0;
-  bottom: 0;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  padding: 7px 14px max(10px, env(safe-area-inset-bottom));
+  flex: none;
+  padding: 5px 14px max(8px, env(safe-area-inset-bottom));
   background: rgba(243,240,232,.96);
   border-top: 1px solid var(--ink);
   backdrop-filter: blur(12px);
 }
-.bottom-nav button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 0; background: transparent; color: #8a877f; font-size: 9px; }
+.bottom-nav button { min-width: 44px; min-height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 0; background: transparent; color: #8a877f; font-size: 9px; }
 .bottom-nav button > span { width: 34px; height: 29px; display: grid; place-items: center; border-radius: 0; }
 .bottom-nav button.active { color: var(--red-dark); font-weight: 700; }
 .bottom-nav button.active > span { background: transparent; transform: none; border-bottom: 2px solid var(--red); }
@@ -457,10 +467,14 @@ h1, h2, h3, p { margin: 0; }
 }
 
 .access-stage {
-  min-height: 100vh;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
   display: grid;
   place-items: center;
   padding: 24px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
   background: #dedbd3;
 }
 .access-card {
@@ -533,12 +547,17 @@ h1, h2, h3, p { margin: 0; }
   inset: 0;
   display: grid;
   place-items: end center;
-  padding: 20px;
+  padding: max(12px, env(safe-area-inset-top)) 20px max(12px, env(safe-area-inset-bottom));
+  overflow: hidden;
+  overscroll-behavior: contain;
   background: rgba(25,25,24,.48);
 }
 .session-editor {
   width: min(100%, 430px);
+  max-height: calc(100dvh - max(24px, env(safe-area-inset-top)) - max(24px, env(safe-area-inset-bottom)));
   padding: 22px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--paper);
   border: 1px solid var(--ink);
 }
@@ -653,7 +672,10 @@ h1, h2, h3, p { margin: 0; }
 .confirm-backdrop { z-index: 70; }
 .confirm-modal {
   width: min(100%, 390px);
+  max-height: calc(100dvh - max(24px, env(safe-area-inset-top)) - max(24px, env(safe-area-inset-bottom)));
   padding: 23px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--paper);
   border: 1px solid var(--ink);
 }
@@ -669,7 +691,7 @@ h1, h2, h3, p { margin: 0; }
 .confirm-submit.danger { color: var(--red-dark); background: transparent; border-color: var(--red); }
 
 .profile-backdrop { z-index: 80; }
-.profile-editor { width: min(100%, 430px); padding: 22px; background: var(--paper); border: 1px solid var(--ink); }
+.profile-editor { width: min(100%, 430px); max-height: calc(100dvh - max(24px, env(safe-area-inset-top)) - max(24px, env(safe-area-inset-bottom))); padding: 22px; overflow-y: auto; overscroll-behavior: contain; background: var(--paper); border: 1px solid var(--ink); }
 .profile-editor header { display: flex; align-items: start; justify-content: space-between; padding-bottom: 13px; border-bottom: 1px solid var(--ink); }
 .profile-editor header p { color: var(--muted); font-size: 9px; }
 .profile-editor header h2 { margin-top: 3px; font-size: 21px; letter-spacing: -.045em; }
@@ -687,10 +709,10 @@ h1, h2, h3, p { margin: 0; }
 .profile-required-note { display: block; margin-top: 9px; color: var(--muted); font-size: 8px; text-align: center; }
 
 @media (max-width: 520px) {
-  .app-stage { display: block; padding: 0; }
-  .phone-shell { width: 100%; height: 100dvh; min-height: 640px; border: 0; border-radius: 0; box-shadow: none; }
+  .app-stage { height: 100dvh; display: block; padding: 0; }
+  .phone-shell { width: 100%; height: 100%; min-height: 0; border: 0; border-radius: 0; box-shadow: none; }
   .status-spacer { height: max(11px, env(safe-area-inset-top)); }
-  .screen-wrap { height: calc(100% - max(11px, env(safe-area-inset-top))); }
+  input, select, textarea { font-size: 16px !important; }
 }
 
 @media (max-height: 720px) and (min-width: 521px) {
