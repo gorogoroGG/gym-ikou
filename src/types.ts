@@ -16,6 +16,8 @@ export interface Member {
   role: "admin" | "member";
   active: boolean;
   monthlyGoal: number;
+  photoUrl: string | null;
+  profileCompleted: boolean;
   preferences: MemberPreferences;
 }
 
@@ -31,6 +33,7 @@ export interface DailyPlan {
 export interface WorkoutSession {
   id: string;
   uid: string;
+  date: string;
   checkInAt: Date;
   checkOutAt: Date | null;
   durationMinutes: number | null;

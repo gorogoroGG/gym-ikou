@@ -19,7 +19,6 @@ import {
 } from "firebase/auth";
 import {
   Timestamp,
-  addDoc,
   collection,
   deleteDoc,
   doc,
@@ -70,6 +69,8 @@ interface AppDataValue {
   setTodayPlan: (status: PlanStatus, plannedTime?: string | null) => Promise<void>;
   checkIn: () => Promise<void>;
   checkOut: () => Promise<void>;
+  cancelCheckIn: () => Promise<void>;
+  updateProfile: (name: string, photoUrl: string) => Promise<boolean>;
   updateGoal: (goal: number) => Promise<void>;
   updatePreferences: (preferences: Partial<MemberPreferences>) => Promise<void>;
   inviteMember: (email: string) => Promise<boolean>;
@@ -99,6 +100,8 @@ function memberFromDoc(id: string, data: DocumentData): Member {
     role: data.role === "admin" ? "admin" : "member",
     active: data.active !== false,
     monthlyGoal: Number(data.monthlyGoal ?? 12),
+    photoUrl: typeof data.photoUrl === "string" && data.photoUrl ? data.photoUrl : null,
+    profileCompleted: data.profileCompleted === true,
     preferences: {
       checkInNotifications: data.preferences?.checkInNotifications !== false,
       planReminder: data.preferences?.planReminder !== false,
@@ -131,6 +134,7 @@ function mapSessions(snapshot: QuerySnapshot<DocumentData>): WorkoutSession[] {
     return {
       id: item.id,
       uid: String(data.uid),
+      date: String(data.date ?? dateKey(toDate(data.checkInAt))),
       checkInAt: toDate(data.checkInAt),
       checkOutAt: data.checkOutAt ? toDate(data.checkOutAt) : null,
       durationMinutes: typeof data.durationMinutes === "number" ? data.durationMinutes : null,
@@ -234,6 +238,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
             role: "member",
             active: true,
             monthlyGoal: 12,
+            photoUrl: user.photoURL ?? null,
+            profileCompleted: false,
             preferences: {
               checkInNotifications: true,
               planReminder: true,
@@ -334,15 +340,21 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
   const checkIn = useCallback(async () => {
     const uid = currentMember?.id;
-    if (!uid || sessions.some((session) => session.uid === uid && !session.checkOutAt)) return;
+    const today = dateKey();
+    if (!uid) return;
+    if (sessions.some((session) => session.uid === uid && session.date === today)) {
+      setError("今日はすでにジムの記録があります。");
+      return;
+    }
     if (!firestore) {
-      setSessions((current) => [{ id: `demo-${Date.now()}`, uid, checkInAt: new Date(), checkOutAt: null, durationMinutes: null, label: "トレーニング" }, ...current]);
+      setSessions((current) => [{ id: `${today}_${uid}`, uid, date: today, checkInAt: new Date(), checkOutAt: null, durationMinutes: null, label: "トレーニング" }, ...current]);
       return;
     }
     const db = firestore;
     await run(async () => {
-      await addDoc(collection(db, "sessions"), {
+      await setDoc(doc(db, "sessions", `${today}_${uid}`), {
         uid,
+        date: today,
         checkInAt: serverTimestamp(),
         checkOutAt: null,
         durationMinutes: null,
@@ -362,7 +374,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const checkOut = useCallback(async () => {
     const uid = currentMember?.id;
     if (!uid) return;
-    const activeSession = sessions.find((session) => session.uid === uid && !session.checkOutAt);
+    const activeSession = sessions.find((session) => session.uid === uid && session.date === dateKey() && !session.checkOutAt);
     if (!activeSession) return;
     const now = new Date();
     const durationMinutes = Math.max(1, Math.round((now.getTime() - activeSession.checkInAt.getTime()) / 60_000));
@@ -377,6 +389,55 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       updatedAt: serverTimestamp(),
     }));
   }, [currentMember?.id, run, sessions]);
+
+  const cancelCheckIn = useCallback(async () => {
+    const uid = currentMember?.id;
+    if (!uid) return;
+    const today = dateKey();
+    const activeSession = sessions.find((session) => session.uid === uid && session.date === today && !session.checkOutAt);
+    if (!activeSession) return;
+    if (!firestore) {
+      setSessions((current) => current.filter((session) => session.id !== activeSession.id));
+      return;
+    }
+    const db = firestore;
+    await run(() => deleteDoc(doc(db, "sessions", activeSession.id)));
+  }, [currentMember?.id, run, sessions]);
+
+  const updateProfile = useCallback(async (name: string, photoUrl: string): Promise<boolean> => {
+    const uid = currentMember?.id;
+    const normalizedName = name.trim().slice(0, 30);
+    if (!uid || !currentMember) return false;
+    if (!normalizedName) {
+      setError("表示する名前を入力してください。");
+      return false;
+    }
+    if (!photoUrl) {
+      setError("プロフィール画像を選んでください。");
+      return false;
+    }
+    const next = {
+      name: normalizedName,
+      initials: initialsFor(normalizedName, currentMember.email),
+      photoUrl,
+      profileCompleted: true,
+    };
+    if (!firestore) {
+      setMembers((current) => current.map((member) => member.id === uid ? { ...member, ...next } : member));
+      return true;
+    }
+    const db = firestore;
+    let success = true;
+    await run(async () => {
+      try {
+        await updateDoc(doc(db, "members", uid), { ...next, updatedAt: serverTimestamp() });
+      } catch (profileError) {
+        success = false;
+        throw profileError;
+      }
+    });
+    return success;
+  }, [currentMember, run]);
 
   const updateGoal = useCallback(async (goal: number) => {
     const uid = currentMember?.id;
@@ -431,6 +492,11 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   }, [currentMember, run]);
 
   const updateSession = useCallback(async (sessionId: string, checkInAt: Date, checkOutAt: Date | null, label: string): Promise<boolean> => {
+    const existingSession = sessions.find((session) => session.id === sessionId);
+    if (existingSession && dateKey(checkInAt) !== existingSession.date) {
+      setError("記録の日付は別の日に変更できません。");
+      return false;
+    }
     if (checkOutAt && checkOutAt <= checkInAt) {
       setError("退出時刻は到着時刻より後にしてください。");
       return false;
@@ -457,7 +523,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       }
     });
     return success;
-  }, [run]);
+  }, [run, sessions]);
 
   const deleteSession = useCallback(async (sessionId: string) => {
     if (!firestore) {
@@ -482,12 +548,14 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     setTodayPlan,
     checkIn,
     checkOut,
+    cancelCheckIn,
+    updateProfile,
     updateGoal,
     updatePreferences,
     inviteMember,
     updateSession,
     deleteSession,
-  }), [authUser?.email, busy, checkIn, checkOut, currentMember, deleteSession, error, inviteMember, members, plans, sessions, setTodayPlan, signIn, signOut, status, updateGoal, updatePreferences, updateSession]);
+  }), [authUser?.email, busy, cancelCheckIn, checkIn, checkOut, currentMember, deleteSession, error, inviteMember, members, plans, sessions, setTodayPlan, signIn, signOut, status, updateGoal, updatePreferences, updateProfile, updateSession]);
 
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }

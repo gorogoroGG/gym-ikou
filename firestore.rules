@@ -48,7 +48,8 @@ service cloud.firestore {
         || (isMember()
           && request.auth.uid == uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'name', 'initials', 'color', 'monthlyGoal', 'preferences', 'updatedAt'
+            'name', 'initials', 'color', 'monthlyGoal', 'photoUrl',
+            'profileCompleted', 'preferences', 'updatedAt'
           ]));
 
       allow delete: if isAdmin();
@@ -74,6 +75,8 @@ service cloud.firestore {
 
       allow create: if isMember()
         && request.resource.data.uid == request.auth.uid
+        && request.resource.data.date is string
+        && sessionId == request.resource.data.date + '_' + request.auth.uid
         && request.resource.data.checkOutAt == null
         && request.resource.data.durationMinutes == null;
 
@@ -81,6 +84,8 @@ service cloud.firestore {
         || (isMember()
           && resource.data.uid == request.auth.uid
           && request.resource.data.uid == request.auth.uid
+          && request.resource.data.get('date', '') == resource.data.get('date', '')
+          && (resource.data.checkOutAt == null || request.resource.data.checkOutAt != null)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'checkInAt', 'checkOutAt', 'durationMinutes', 'label', 'updatedAt'
           ]));
