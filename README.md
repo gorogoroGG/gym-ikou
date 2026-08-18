@@ -15,6 +15,7 @@
 - iPhoneホーム画面への追加
 - オフラインキャッシュ
 - GitHub ActionsからGitHub Pagesへの自動公開
+- Firebase HostingからiPhone向けPWAを公開
 
 Firebaseの設定値がない場合は、安全なデモデータで動作します。
 
@@ -35,6 +36,13 @@ npm run check
 ```
 
 `dist` にGitHub Pages用の静的ファイルが生成されます。
+
+## 公開先
+
+- iPhone・ホーム画面追加用: `https://gym-ikou.firebaseapp.com`
+- GitHub Pages版: `https://gorogorogg.github.io/gym-ikou/`
+
+iPhoneのホーム画面版はSafariと保存領域が分かれるため、Google認証と同じドメインで動くFirebase Hosting版を使用します。GitHub Pages版は引き続き公開し、インストール済みの古いPWAには移行案内を表示します。
 
 ## 主なファイル
 

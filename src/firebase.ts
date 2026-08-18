@@ -18,6 +18,14 @@ export const isFirebaseConfigured = Boolean(
   firebaseConfig.appId,
 );
 
+export const firebaseHostingUrl = firebaseConfig.projectId
+  ? `https://${firebaseConfig.projectId}.firebaseapp.com`
+  : null;
+
+export const isFirebaseHostingOrigin = Boolean(
+  firebaseHostingUrl && window.location.origin === firebaseHostingUrl,
+);
+
 const app = isFirebaseConfigured
   ? getApps().length > 0
     ? getApp()
@@ -31,6 +39,6 @@ export const firestore = app
     })
   : null;
 
-if (firebaseAuth) {
-  void setPersistence(firebaseAuth, browserLocalPersistence);
-}
+export const firebaseAuthReady = firebaseAuth
+  ? setPersistence(firebaseAuth, browserLocalPersistence).then(() => firebaseAuth)
+  : Promise.resolve(null);

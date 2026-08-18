@@ -32,6 +32,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { firebaseHostingUrl } from "./firebase";
 import { useAppData } from "./AppDataContext";
 import {
   dateKey,
@@ -377,12 +378,15 @@ function SettingsScreen() {
 
 function AccessScreen({ kind }: { kind: "login" | "pending" | "loading" | "error" }) {
   const { signedInEmail, busy, error, signIn, signOut } = useAppData();
+  const isGitHubPages = window.location.hostname.endsWith("github.io");
+  const isInstalled = window.matchMedia("(display-mode: standalone)").matches
+    || ("standalone" in navigator && Boolean((navigator as Navigator & { standalone?: boolean }).standalone));
   return (
     <div className="access-stage">
       <main className="access-card">
         <div className="access-brand">ジム行く？</div>
         {kind === "loading" && <><LoaderCircle className="spin access-loader" size={28} /><h1>読み込んでいます</h1><p>メンバー情報を確認しています。</p></>}
-        {kind === "login" && <><span className="access-icon"><Dumbbell size={25} /></span><h1>いつものメンバーで<br />ジムを続けよう。</h1><p>最初の1回だけログインしてください。次回からは、開くとすぐ自分の画面が表示されます。</p><button disabled={busy} className="google-button" onClick={() => void signIn()}><LogIn size={18} />Googleでログイン</button>{error && <p className="access-error" role="alert">{error}</p>}</>}
+        {kind === "login" && <><span className="access-icon"><Dumbbell size={25} /></span><h1>いつものメンバーで<br />ジムを続けよう。</h1><p>最初の1回だけログインしてください。次回からは、開くとすぐ自分の画面が表示されます。</p>{isGitHubPages && isInstalled && firebaseHostingUrl ? <div className="pwa-move-notice"><strong>iPhone版の公開先が変わりました</strong><p>下のボタンから開き直し、Safariの共有メニューで「ホーム画面に追加」してください。</p><a href={firebaseHostingUrl}>iPhone用ページを開く</a></div> : <button disabled={busy} className="google-button" onClick={() => void signIn()}><LogIn size={18} />Googleでログイン</button>}{error && <p className="access-error" role="alert">{error}</p>}</>}
         {kind === "pending" && <><span className="access-icon"><ShieldCheck size={25} /></span><h1>メンバー登録待ちです</h1><p><strong>{signedInEmail}</strong> を管理者の許可リストへ追加すると利用できます。</p><button className="secondary-button" onClick={() => void signOut()}>別のアカウントを使う</button></>}
         {kind === "error" && <><span className="access-icon"><WifiOff size={25} /></span><h1>読み込めませんでした</h1><p>{error}</p><button className="secondary-button" onClick={() => window.location.reload()}>もう一度読み込む</button></>}
       </main>

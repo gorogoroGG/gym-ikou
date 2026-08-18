@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   GoogleAuthProvider,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
   signInWithRedirect,
@@ -34,7 +35,13 @@ import {
   type QuerySnapshot,
 } from "firebase/firestore";
 import { demoMembers, demoPlans, demoSessions } from "./demoData";
-import { firebaseAuth, firestore, isFirebaseConfigured } from "./firebase";
+import {
+  firebaseAuth,
+  firebaseAuthReady,
+  firestore,
+  isFirebaseConfigured,
+  isFirebaseHostingOrigin,
+} from "./firebase";
 import {
   dateKey,
   initialsFor,
@@ -138,6 +145,7 @@ function friendlyError(error: unknown): string {
   if (code.includes("unauthorized-domain")) return "このURLはGoogleログインの許可対象になっていません。管理者に連絡してください。";
   if (code.includes("popup-closed")) return "ログイン画面が閉じられました。もう一度お試しください。";
   if (code.includes("popup-blocked")) return "ログイン画面がブロックされました。ポップアップを許可して、もう一度お試しください。";
+  if (code.includes("redirect-cancelled-by-user")) return "ログインがキャンセルされました。もう一度お試しください。";
   if (code.includes("network")) return "通信できませんでした。接続を確認してください。";
   return "処理に失敗しました。少し待ってから、もう一度お試しください。";
 }
@@ -191,6 +199,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     const auth = firebaseAuth;
     const db = firestore;
     let cancelled = false;
+
+    // リダイレクト認証から戻った直後のエラーも画面に表示する。
+    void firebaseAuthReady
+      .then(() => getRedirectResult(auth))
+      .catch((redirectError) => {
+        if (!cancelled) setError(friendlyError(redirectError));
+      });
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
       clearSubscriptions();
@@ -265,7 +280,19 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     if (!firebaseAuth) return;
     const auth = firebaseAuth;
     await run(async () => {
+      await firebaseAuthReady;
       const provider = new GoogleAuthProvider();
+      const isAppleMobile = /iPad|iPhone|iPod/.test(navigator.userAgent);
+      const isStandalone = window.matchMedia("(display-mode: standalone)").matches
+        || ("standalone" in navigator && Boolean((navigator as Navigator & { standalone?: boolean }).standalone));
+
+      // Firebase Hostingでは認証画面も同じドメインに置かれるため、
+      // iPhoneのPWAでもログイン結果を確実に受け取れる。
+      if (isFirebaseHostingOrigin && (isAppleMobile || isStandalone)) {
+        await signInWithRedirect(auth, provider);
+        return;
+      }
+
       try {
         await signInWithPopup(auth, provider);
       } catch (popupError) {

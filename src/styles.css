@@ -505,6 +505,26 @@ h1, h2, h3, p { margin: 0; }
 }
 .google-button { color: white; background: var(--red); border: 1px solid var(--red); }
 .secondary-button { color: var(--ink); background: transparent; border: 1px solid var(--ink); }
+.pwa-move-notice {
+  width: 100%;
+  margin-top: 25px;
+  padding: 15px;
+  border: 1px solid var(--ink);
+}
+.pwa-move-notice strong { display: block; margin-bottom: 5px; font-size: 12px; }
+.pwa-move-notice p { color: var(--muted); font-size: 10px; line-height: 1.65; }
+.pwa-move-notice a {
+  min-height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 12px;
+  color: white;
+  background: var(--red);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+}
 
 .modal-backdrop {
   position: fixed;
