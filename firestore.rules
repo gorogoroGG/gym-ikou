@@ -1,0 +1,91 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function allowedEmail() {
+      return signedIn()
+        && request.auth.token.email != null
+        && exists(/databases/$(database)/documents/allowedEmails/$(request.auth.token.email));
+    }
+
+    function memberData() {
+      return get(/databases/$(database)/documents/members/$(request.auth.uid)).data;
+    }
+
+    function isMember() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/members/$(request.auth.uid))
+        && memberData().active == true;
+    }
+
+    function isAdmin() {
+      return isMember() && memberData().role == 'admin';
+    }
+
+    match /allowedEmails/{email} {
+      allow get: if signedIn() && request.auth.token.email == email;
+      allow list: if false;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /members/{uid} {
+      allow get: if isMember()
+        || (signedIn() && request.auth.uid == uid && allowedEmail());
+      allow list: if isMember();
+
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && allowedEmail()
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.role == 'member'
+        && request.resource.data.active == true;
+
+      allow update: if isAdmin()
+        || (isMember()
+          && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'initials', 'color', 'monthlyGoal', 'preferences', 'updatedAt'
+          ]));
+
+      allow delete: if isAdmin();
+    }
+
+    match /plans/{planId} {
+      allow read: if isMember();
+
+      allow create: if isMember()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status in ['going', 'rest'];
+
+      allow update: if isMember()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status in ['going', 'rest'];
+
+      allow delete: if isAdmin() || (isMember() && resource.data.uid == request.auth.uid);
+    }
+
+    match /sessions/{sessionId} {
+      allow read: if isMember();
+
+      allow create: if isMember()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.checkOutAt == null
+        && request.resource.data.durationMinutes == null;
+
+      allow update: if isAdmin()
+        || (isMember()
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'checkInAt', 'checkOutAt', 'durationMinutes', 'label', 'updatedAt'
+          ]));
+
+      allow delete: if isAdmin() || (isMember() && resource.data.uid == request.auth.uid);
+    }
+  }
+}
