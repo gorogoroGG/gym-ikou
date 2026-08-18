@@ -135,7 +135,9 @@ function mapSessions(snapshot: QuerySnapshot<DocumentData>): WorkoutSession[] {
 function friendlyError(error: unknown): string {
   const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
   if (code.includes("permission-denied")) return "このアカウントはまだ利用メンバーに登録されていません。";
+  if (code.includes("unauthorized-domain")) return "このURLはGoogleログインの許可対象になっていません。管理者に連絡してください。";
   if (code.includes("popup-closed")) return "ログイン画面が閉じられました。もう一度お試しください。";
+  if (code.includes("popup-blocked")) return "ログイン画面がブロックされました。ポップアップを許可して、もう一度お試しください。";
   if (code.includes("network")) return "通信できませんでした。接続を確認してください。";
   return "処理に失敗しました。少し待ってから、もう一度お試しください。";
 }

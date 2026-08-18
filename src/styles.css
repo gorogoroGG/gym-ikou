@@ -490,6 +490,7 @@ h1, h2, h3, p { margin: 0; }
 .access-card h1 { margin-bottom: 13px; font-size: 30px; line-height: 1.3; letter-spacing: -.055em; }
 .access-card > p { max-width: 320px; color: var(--muted); font-size: 12px; line-height: 1.8; }
 .access-card > p strong { display: block; margin-bottom: 3px; color: var(--ink); word-break: break-all; }
+.access-card > .access-error { margin-top: 14px; color: var(--red-dark); font-weight: 700; }
 .google-button, .secondary-button {
   width: 100%;
   min-height: 50px;
