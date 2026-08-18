@@ -28,6 +28,9 @@ export default defineConfig({
       workbox: {
         globPatterns: ["**/*.{js,css,html,png,ico}"],
         navigateFallback: "index.html",
+        // Firebase Authenticationの予約URLをPWAの画面として扱わない。
+        // ここをキャッシュすると、Googleログイン時に白い画面で止まる。
+        navigateFallbackDenylist: [/^\/__\//],
         cleanupOutdatedCaches: true
       }
     })
