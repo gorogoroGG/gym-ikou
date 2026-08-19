@@ -13,6 +13,7 @@ import {
   History,
   House,
   LoaderCircle,
+  Link2,
   LogIn,
   LogOut,
   MapPin,
@@ -22,9 +23,12 @@ import {
   Plus,
   Settings,
   ShieldCheck,
+  Share2,
   Sparkles,
   Target,
   TimerReset,
+  Ban,
+  Copy,
   TrendingUp,
   Trophy,
   Trash2,
@@ -608,11 +612,81 @@ function MemberManagement({ onClose }: { onClose: () => void }) {
   );
 }
 
+function GroupInviteManager({ onClose }: { onClose: () => void }) {
+  const { currentMember, managedMembers, groupInvites, busy, createGroupInvite, getGroupInviteUrl, revokeGroupInvite } = useAppData();
+  const [label, setLabel] = useState("友達グループ");
+  const [maxUses, setMaxUses] = useState(10);
+  const [validDays, setValidDays] = useState(7);
+  const [createdUrl, setCreatedUrl] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const isAdmin = currentMember?.role === "admin";
+
+  const shareUrl = async (url: string) => {
+    setLocalError(null);
+    try {
+      if (navigator.share) await navigator.share({ title: "ジム行く？に参加", text: "この招待リンクからジムグループに参加してください。", url });
+      else {
+        await navigator.clipboard.writeText(url);
+        setCopied(true);
+      }
+    } catch (shareError) {
+      if (shareError instanceof DOMException && shareError.name === "AbortError") return;
+      setLocalError("共有できませんでした。リンクをコピーして送ってください。");
+    }
+  };
+
+  const copyUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2_000);
+    } catch {
+      setLocalError("リンクをコピーできませんでした。");
+    }
+  };
+
+  const create = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setLocalError(null);
+    const url = await createGroupInvite(label, maxUses, validDays);
+    if (url) setCreatedUrl(url);
+  };
+
+  const shareExisting = async (inviteId: string) => {
+    const url = await getGroupInviteUrl(inviteId);
+    if (url) await shareUrl(url);
+    else setLocalError("招待リンクを読み込めませんでした。");
+  };
+
+  const now = Date.now();
+  return <div className="modal-backdrop group-invite-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}>
+    <section className="group-invite-manager" role="dialog" aria-modal="true" aria-labelledby="group-invite-title">
+      <header><div><p>まとめて招待</p><h2 id="group-invite-title">グループ招待リンク</h2></div><button onClick={onClose} aria-label="閉じる"><X size={20} /></button></header>
+      {!isAdmin ? <p className="manager-note">招待リンクを作れるのは管理者だけです。</p> : <>
+        <form className="group-invite-form" onSubmit={(event) => void create(event)}>
+          <label>招待名<input maxLength={30} value={label} onChange={(event) => setLabel(event.target.value)} placeholder="例：高校の友達" /></label>
+          <div><label>参加できる人数<select value={maxUses} onChange={(event) => setMaxUses(Number(event.target.value))}><option value="5">5人</option><option value="10">10人</option><option value="20">20人</option><option value="50">50人</option></select></label><label>有効期限<select value={validDays} onChange={(event) => setValidDays(Number(event.target.value))}><option value="1">24時間</option><option value="3">3日</option><option value="7">7日</option><option value="14">14日</option><option value="30">30日</option></select></label></div>
+          <button disabled={busy} type="submit"><Link2 size={17} />招待リンクを作る</button>
+          <small>同じリンクをLINEグループなどへ送れます。上限か期限に達すると自動で使えなくなります。</small>
+        </form>
+        {createdUrl && <section className="created-invite"><span><Check size={17} /></span><p><strong>招待リンクを作成しました</strong><small>このリンクをまとめて送ってください。</small></p><div><button onClick={() => void shareUrl(createdUrl)}><Share2 size={15} />共有</button><button onClick={() => void copyUrl(createdUrl)}><Copy size={15} />{copied ? "コピー済み" : "コピー"}</button></div></section>}
+        {localError && <p className="group-invite-error">{localError}</p>}
+        <div className="group-invite-list"><h3>発行したリンク <span>{groupInvites.length}</span></h3>{groupInvites.map((invite) => {
+          const joinedMembers = managedMembers.filter((member) => member.joinedWithInvite === invite.id);
+          const usable = invite.active && invite.expiresAt.getTime() > now && invite.usedCount < invite.maxUses;
+          const statusLabel = !invite.active ? "停止済み" : invite.expiresAt.getTime() <= now ? "期限切れ" : invite.usedCount >= invite.maxUses ? "上限到達" : `残り${invite.maxUses - invite.usedCount}人`;
+          return <article className={usable ? "" : "inactive"} key={invite.id}><header><div><strong>{invite.label}</strong><small>{invite.expiresAt.toLocaleDateString("ja-JP")}まで</small></div><span className={usable ? "usable" : ""}>{statusLabel}</span></header><div className="invite-usage"><span><i style={{ width: `${Math.min(100, (invite.usedCount / invite.maxUses) * 100)}%` }} /></span><strong>{invite.usedCount}/{invite.maxUses}人</strong></div>{joinedMembers.length > 0 && <div className="invite-joined">{joinedMembers.map((member) => <span key={member.id}><Avatar member={member} size="small" />{member.name}</span>)}</div>}<footer>{usable && <button onClick={() => void shareExisting(invite.id)}><Share2 size={14} />もう一度共有</button>}{usable && (confirmRevoke === invite.id ? <button className="confirm-stop" onClick={() => { void revokeGroupInvite(invite.id); setConfirmRevoke(null); }}>本当に停止する</button> : <button onClick={() => setConfirmRevoke(invite.id)}><Ban size={14} />停止</button>)}</footer></article>;
+        })}{groupInvites.length === 0 && <p className="empty-row">まだ招待リンクはありません。</p>}</div>
+      </>}
+    </section>
+  </div>;
+}
+
 function SettingsScreen() {
-  const { status, currentMember, members, sessions, busy, signOut, updateGoal, updatePreferences, inviteMember } = useAppData();
-  const [showInvite, setShowInvite] = useState(false);
-  const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteSent, setInviteSent] = useState(false);
+  const { status, currentMember, members, sessions, busy, signOut, updateGoal, updatePreferences } = useAppData();
+  const [showGroupInvites, setShowGroupInvites] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
   const [showWorkoutPresets, setShowWorkoutPresets] = useState(false);
@@ -624,19 +698,6 @@ function SettingsScreen() {
   }, []);
   if (!currentMember) return null;
   const currentCount = monthSessions(sessions).filter((session) => session.uid === currentMember.id).length;
-
-  const shareInvite = async () => {
-    const shareData = { title: "ジム行く？", text: "身内用のジム連絡帳に参加してください。", url: window.location.origin + window.location.pathname };
-    if (navigator.share) await navigator.share(shareData);
-    else await navigator.clipboard.writeText(shareData.url);
-  };
-
-  const submitInvite = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!(await inviteMember(inviteEmail))) return;
-    setInviteSent(true);
-    await shareInvite();
-  };
 
   const changePush = async () => {
     setPushBusy(true);
@@ -694,27 +755,21 @@ function SettingsScreen() {
       <p className="settings-label">グループ</p>
       <section className="settings-list compact">
         <button onClick={() => setShowMembers(true)}><span className="setting-icon"><UsersRound size={19} /></span><p><strong>いつものメンバー</strong><small>{members.length}人が参加中{currentMember.role === "admin" ? "・管理できます" : ""}</small></p><ChevronRight size={18} /></button>
-        <button onClick={() => setShowInvite((current) => !current)}><span className="setting-icon"><UserRound size={19} /></span><p><strong>メンバーを招待</strong><small>{currentMember.role === "admin" ? "メールを許可してURLを共有" : "管理者に追加を依頼してください"}</small></p><ChevronRight size={18} /></button>
+        <button onClick={() => setShowGroupInvites(true)}><span className="setting-icon"><Link2 size={19} /></span><p><strong>グループ招待リンク</strong><small>{currentMember.role === "admin" ? "同じURLでまとめて招待" : "招待リンクは管理者が作成します"}</small></p><ChevronRight size={18} /></button>
       </section>
-      {showInvite && currentMember.role === "admin" && (
-        <form className="invite-form" onSubmit={(event) => void submitInvite(event)}>
-          <label htmlFor="invite-email">招待する人のGoogleメール</label>
-          <div><input id="invite-email" type="email" value={inviteEmail} onChange={(event) => { setInviteEmail(event.target.value); setInviteSent(false); }} placeholder="friend@example.com" required /><button disabled={busy} type="submit">{inviteSent ? "追加済み" : "追加する"}</button></div>
-          <p>{inviteSent ? "利用許可に追加しました。共有画面からURLを送れます。" : "このアドレスでログインした人だけが利用できます。"}</p>
-        </form>
-      )}
 
       {status !== "demo" && <button disabled={busy} className="logout-button" onClick={() => void signOut()}><LogOut size={18} />ログアウト</button>}
       <p className="version">身内専用・試作版</p>
       {showProfile && <ProfileEditor onClose={() => setShowProfile(false)} />}
       {showMembers && <MemberManagement onClose={() => setShowMembers(false)} />}
+      {showGroupInvites && <GroupInviteManager onClose={() => setShowGroupInvites(false)} />}
       {showWorkoutPresets && <WorkoutPresetManager onClose={() => setShowWorkoutPresets(false)} />}
     </main>
   );
 }
 
 function AccessScreen({ kind }: { kind: "login" | "pending" | "loading" | "error" }) {
-  const { signedInEmail, busy, error, signIn, signOut } = useAppData();
+  const { signedInEmail, hasPendingInvite, busy, error, signIn, signOut } = useAppData();
   const isGitHubPages = window.location.hostname.endsWith("github.io");
   const isInstalled = window.matchMedia("(display-mode: standalone)").matches
     || ("standalone" in navigator && Boolean((navigator as Navigator & { standalone?: boolean }).standalone));
@@ -723,8 +778,8 @@ function AccessScreen({ kind }: { kind: "login" | "pending" | "loading" | "error
       <main className="access-card">
         <div className="access-brand">ジム行く？</div>
         {kind === "loading" && <><LoaderCircle className="spin access-loader" size={28} /><h1>読み込んでいます</h1><p>メンバー情報を確認しています。</p></>}
-        {kind === "login" && <><span className="access-icon"><Dumbbell size={25} /></span><h1>いつものメンバーで<br />ジムを続けよう。</h1><p>最初の1回だけログインしてください。次回からは、開くとすぐ自分の画面が表示されます。</p>{isGitHubPages && isInstalled && firebaseHostingUrl ? <div className="pwa-move-notice"><strong>iPhone版の公開先が変わりました</strong><p>下のボタンから開き直し、Safariの共有メニューで「ホーム画面に追加」してください。</p><a href={firebaseHostingUrl}>iPhone用ページを開く</a></div> : <button disabled={busy} className="google-button" onClick={() => void signIn()}><LogIn size={18} />Googleでログイン</button>}{error && <p className="access-error" role="alert">{error}</p>}</>}
-        {kind === "pending" && <><span className="access-icon"><ShieldCheck size={25} /></span><h1>メンバー登録待ちです</h1><p><strong>{signedInEmail}</strong> を管理者の許可リストへ追加すると利用できます。</p><button className="secondary-button" onClick={() => void signOut()}>別のアカウントを使う</button></>}
+        {kind === "login" && <><span className="access-icon"><Dumbbell size={25} /></span><h1>{hasPendingInvite ? <>招待を受け取りました。<br />グループに参加しよう。</> : <>いつものメンバーで<br />ジムを続けよう。</>}</h1><p>{hasPendingInvite ? "Googleでログインすると、そのままメンバー登録が完了します。メールアドレスを管理者へ伝える必要はありません。" : "最初の1回だけログインしてください。次回からは、開くとすぐ自分の画面が表示されます。"}</p>{isGitHubPages && isInstalled && firebaseHostingUrl ? <div className="pwa-move-notice"><strong>iPhone版の公開先が変わりました</strong><p>下のボタンから開き直し、Safariの共有メニューで「ホーム画面に追加」してください。</p><a href={`${firebaseHostingUrl}${window.location.hash}`}>iPhone用ページを開く</a></div> : <button disabled={busy} className="google-button" onClick={() => void signIn()}><LogIn size={18} />{hasPendingInvite ? "Googleでログインして参加" : "Googleでログイン"}</button>}{error && <p className="access-error" role="alert">{error}</p>}</>}
+        {kind === "pending" && <><span className="access-icon"><ShieldCheck size={25} /></span><h1>{error ? "この招待では参加できません" : "メンバー登録待ちです"}</h1><p>{error ?? <><strong>{signedInEmail}</strong> を管理者の許可リストへ追加すると利用できます。</>}</p><button className="secondary-button" onClick={() => void signOut()}>別のアカウントを使う</button></>}
         {kind === "error" && <><span className="access-icon"><WifiOff size={25} /></span><h1>読み込めませんでした</h1><p>{error}</p><button className="secondary-button" onClick={() => window.location.reload()}>もう一度読み込む</button></>}
       </main>
     </div>

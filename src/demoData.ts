@@ -7,11 +7,11 @@ const defaultPreferences = {
 };
 
 export const demoMembers: Member[] = [
-  { id: "me", name: "あなた", email: "you@example.com", initials: "自", color: "lime", role: "admin", active: true, monthlyGoal: 16, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, preferences: defaultPreferences },
-  { id: "taku", name: "拓海", email: "taku@example.com", initials: "拓", color: "coral", role: "member", active: true, monthlyGoal: 14, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, preferences: defaultPreferences },
-  { id: "yuta", name: "裕太", email: "yuta@example.com", initials: "裕", color: "blue", role: "member", active: true, monthlyGoal: 12, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, preferences: defaultPreferences },
-  { id: "ken", name: "健", email: "ken@example.com", initials: "健", color: "yellow", role: "member", active: true, monthlyGoal: 10, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, preferences: defaultPreferences },
-  { id: "mio", name: "美緒", email: "mio@example.com", initials: "美", color: "purple", role: "member", active: true, monthlyGoal: 8, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, preferences: defaultPreferences },
+  { id: "me", name: "あなた", email: "you@example.com", initials: "自", color: "lime", role: "admin", active: true, monthlyGoal: 16, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, joinedWithInvite: null, preferences: defaultPreferences },
+  { id: "taku", name: "拓海", email: "taku@example.com", initials: "拓", color: "coral", role: "member", active: true, monthlyGoal: 14, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, joinedWithInvite: null, preferences: defaultPreferences },
+  { id: "yuta", name: "裕太", email: "yuta@example.com", initials: "裕", color: "blue", role: "member", active: true, monthlyGoal: 12, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, joinedWithInvite: null, preferences: defaultPreferences },
+  { id: "ken", name: "健", email: "ken@example.com", initials: "健", color: "yellow", role: "member", active: true, monthlyGoal: 10, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, joinedWithInvite: null, preferences: defaultPreferences },
+  { id: "mio", name: "美緒", email: "mio@example.com", initials: "美", color: "purple", role: "member", active: true, monthlyGoal: 8, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, joinedWithInvite: null, preferences: defaultPreferences },
 ];
 
 function at(dayOffset: number, hour: number, minute: number): Date {

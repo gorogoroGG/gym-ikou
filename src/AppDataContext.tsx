@@ -28,6 +28,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -40,6 +41,7 @@ import { demoMembers, demoPlans, demoSessions } from "./demoData";
 import {
   firebaseAuth,
   firebaseAuthReady,
+  firebaseHostingUrl,
   firestore,
   isFirebaseConfigured,
   isFirebaseHostingOrigin,
@@ -52,6 +54,7 @@ import {
   type ActivityType,
   type CheerReaction,
   type DailyPlan,
+  type GroupInvite,
   type Member,
   type MemberColor,
   type MemberPreferences,
@@ -77,6 +80,8 @@ interface AppDataValue {
   activities: Activity[];
   reactions: CheerReaction[];
   workoutPresets: WorkoutPreset[];
+  groupInvites: GroupInvite[];
+  hasPendingInvite: boolean;
   busy: boolean;
   error: string | null;
   signIn: () => Promise<void>;
@@ -89,7 +94,9 @@ interface AppDataValue {
   updateProfile: (name: string, photoUrl: string) => Promise<boolean>;
   updateGoal: (goal: number) => Promise<void>;
   updatePreferences: (preferences: Partial<MemberPreferences>) => Promise<void>;
-  inviteMember: (email: string) => Promise<boolean>;
+  createGroupInvite: (label: string, maxUses: number, validDays: number) => Promise<string | null>;
+  getGroupInviteUrl: (inviteId: string) => Promise<string | null>;
+  revokeGroupInvite: (inviteId: string) => Promise<void>;
   setMemberActive: (memberId: string, active: boolean) => Promise<void>;
   toggleReaction: (targetUid: string, emoji: string) => Promise<void>;
   markActivitiesRead: () => Promise<void>;
@@ -102,6 +109,43 @@ interface AppDataValue {
 
 const AppDataContext = createContext<AppDataValue | null>(null);
 const memberColors: MemberColor[] = ["lime", "coral", "blue", "purple", "yellow"];
+const pendingInviteKey = "gym-ikou-pending-invite";
+
+function inviteTokenFromBrowser(): string | null {
+  const hash = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : window.location.hash;
+  const token = new URLSearchParams(hash).get("invite") ?? new URLSearchParams(window.location.search).get("invite");
+  if (token && /^[A-Za-z0-9_-]{32}$/.test(token)) {
+    localStorage.setItem(pendingInviteKey, token);
+    return token;
+  }
+  const stored = localStorage.getItem(pendingInviteKey);
+  return stored && /^[A-Za-z0-9_-]{32}$/.test(stored) ? stored : null;
+}
+
+function clearInviteToken(): void {
+  localStorage.removeItem(pendingInviteKey);
+  if (window.location.hash.includes("invite=")) history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+}
+
+function randomInviteToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+async function inviteIdForToken(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  let binary = "";
+  for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+function inviteUrl(token: string): string {
+  const url = new URL(firebaseHostingUrl ?? `${window.location.origin}${window.location.pathname}`);
+  url.hash = new URLSearchParams({ invite: token }).toString();
+  return url.toString();
+}
 
 function toDate(value: unknown, fallback = new Date()): Date {
   if (value instanceof Timestamp) return value.toDate();
@@ -125,11 +169,50 @@ function memberFromDoc(id: string, data: DocumentData): Member {
     photoUrl: typeof data.photoUrl === "string" && data.photoUrl ? data.photoUrl : null,
     profileCompleted: data.profileCompleted === true,
     lastReadActivityAt: data.lastReadActivityAt ? toDate(data.lastReadActivityAt) : null,
+    joinedWithInvite: typeof data.joinedWithInvite === "string" ? data.joinedWithInvite : null,
     preferences: {
       checkInNotifications: data.preferences?.checkInNotifications !== false,
       planReminder: data.preferences?.planReminder !== false,
       weeklyReport: data.preferences?.weeklyReport === true,
     },
+  };
+}
+
+function groupInviteFromDoc(id: string, data: DocumentData): GroupInvite {
+  return {
+    id,
+    label: String(data.label ?? "グループ招待"),
+    createdBy: String(data.createdBy ?? ""),
+    createdAt: toDate(data.createdAt),
+    expiresAt: toDate(data.expiresAt),
+    maxUses: Math.max(2, Math.min(50, Number(data.maxUses ?? 10))),
+    usedCount: Math.max(0, Number(data.usedCount ?? 0)),
+    active: data.active === true,
+  };
+}
+
+function initialMemberDocument(user: User, joinedWithInvite?: string): DocumentData {
+  const email = user.email ?? "";
+  const name = user.displayName?.trim() || email.split("@")[0] || "メンバー";
+  return {
+    name,
+    email,
+    initials: initialsFor(name, email),
+    color: "blue",
+    role: "member",
+    active: true,
+    monthlyGoal: 12,
+    photoUrl: user.photoURL ?? null,
+    profileCompleted: false,
+    lastReadActivityAt: null,
+    ...(joinedWithInvite ? { joinedWithInvite } : {}),
+    preferences: {
+      checkInNotifications: true,
+      planReminder: true,
+      weeklyReport: false,
+    },
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   };
 }
 
@@ -245,9 +328,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [activities, setActivities] = useState<Activity[]>([]);
   const [reactions, setReactions] = useState<CheerReaction[]>([]);
   const [presetOverrides, setPresetOverrides] = useState<WorkoutPreset[]>([]);
+  const [groupInvites, setGroupInvites] = useState<GroupInvite[]>([]);
+  const [hasPendingInvite, setHasPendingInvite] = useState(() => Boolean(inviteTokenFromBrowser()));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const unsubscribeData = useRef<Array<() => void>>([]);
+  const unsubscribeInvites = useRef<() => void>(() => undefined);
 
   const clearSubscriptions = useCallback(() => {
     unsubscribeData.current.forEach((unsubscribe) => unsubscribe());
@@ -317,6 +403,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         setActivities([]);
         setReactions([]);
         setPresetOverrides([]);
+        setGroupInvites([]);
         setStatus("signedOut");
         return;
       }
@@ -325,39 +412,45 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       try {
         const memberRef = doc(db, "members", user.uid);
         const memberSnapshot = await getDoc(memberRef);
+        if (memberSnapshot.exists() && inviteTokenFromBrowser()) {
+          clearInviteToken();
+          setHasPendingInvite(false);
+        }
         if (memberSnapshot.exists() && memberSnapshot.data().active === false) {
           setStatus("pendingApproval");
           return;
         }
         if (!memberSnapshot.exists()) {
-          const email = user.email ?? "";
-          const name = user.displayName?.trim() || email.split("@")[0] || "メンバー";
-          await setDoc(memberRef, {
-            name,
-            email,
-            initials: initialsFor(name, email),
-            color: "blue",
-            role: "member",
-            active: true,
-            monthlyGoal: 12,
-            photoUrl: user.photoURL ?? null,
-            profileCompleted: false,
-            lastReadActivityAt: null,
-            preferences: {
-              checkInNotifications: true,
-              planReminder: true,
-              weeklyReport: false,
-            },
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          const inviteToken = inviteTokenFromBrowser();
+          if (inviteToken) {
+            const inviteId = await inviteIdForToken(inviteToken);
+            await runTransaction(db, async (transaction) => {
+              const groupInviteRef = doc(db, "groupInvites", inviteId);
+              const inviteSnapshot = await transaction.get(groupInviteRef);
+              if (!inviteSnapshot.exists()) throw Object.assign(new Error("招待リンクが見つかりません。"), { code: "invite/invalid" });
+              const inviteData = inviteSnapshot.data();
+              const expiresAt = toDate(inviteData.expiresAt).getTime();
+              const usedCount = Number(inviteData.usedCount ?? 0);
+              const maxUses = Number(inviteData.maxUses ?? 0);
+              if (inviteData.active !== true) throw Object.assign(new Error("この招待リンクは停止されています。"), { code: "invite/revoked" });
+              if (expiresAt <= Date.now()) throw Object.assign(new Error("この招待リンクは期限切れです。"), { code: "invite/expired" });
+              if (usedCount >= maxUses) throw Object.assign(new Error("この招待リンクは参加上限に達しました。"), { code: "invite/full" });
+              transaction.set(memberRef, initialMemberDocument(user, inviteId));
+              transaction.update(groupInviteRef, { usedCount: usedCount + 1, updatedAt: serverTimestamp() });
+            });
+            clearInviteToken();
+            setHasPendingInvite(false);
+          } else {
+            await setDoc(memberRef, initialMemberDocument(user));
+          }
         }
         if (!cancelled) subscribeToData(user);
       } catch (profileError) {
         if (cancelled) return;
-        const message = friendlyError(profileError);
+        const inviteMessage = profileError instanceof Error && "code" in profileError && String(profileError.code).startsWith("invite/") ? profileError.message : null;
+        const message = inviteMessage ?? friendlyError(profileError);
         setError(message);
-        setStatus(message.includes("登録") ? "pendingApproval" : "error");
+        setStatus(inviteMessage || message.includes("登録") ? "pendingApproval" : "error");
       }
     });
 
@@ -373,6 +466,20 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     return members.find((member) => member.id === currentId) ?? null;
   }, [authUser?.uid, members]);
   const workoutPresets = useMemo(() => mergeWorkoutPresets(presetOverrides), [presetOverrides]);
+
+  useEffect(() => {
+    unsubscribeInvites.current();
+    unsubscribeInvites.current = () => undefined;
+    if (!firestore || currentMember?.role !== "admin") {
+      setGroupInvites([]);
+      return;
+    }
+    const invitesQuery = query(collection(firestore, "groupInvites"), orderBy("createdAt", "desc"), limit(30));
+    unsubscribeInvites.current = onSnapshot(invitesQuery, (snapshot) => {
+      setGroupInvites(snapshot.docs.map((item) => groupInviteFromDoc(item.id, item.data())));
+    }, (snapshotError) => setError(friendlyError(snapshotError)));
+    return () => unsubscribeInvites.current();
+  }, [currentMember?.role]);
 
   const run = useCallback(async (operation: () => Promise<void>) => {
     setBusy(true);
@@ -619,32 +726,60 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     await run(() => updateDoc(doc(db, "members", uid), { preferences: nextPreferences, updatedAt: serverTimestamp() }));
   }, [currentMember, run]);
 
-  const inviteMember = useCallback(async (email: string): Promise<boolean> => {
-    const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail || !normalizedEmail.includes("@")) {
-      setError("正しいメールアドレスを入力してください。");
-      return false;
-    }
+  const createGroupInvite = useCallback(async (label: string, maxUses: number, validDays: number): Promise<string | null> => {
     if (!currentMember || currentMember.role !== "admin") {
-      setError("メンバーを追加できるのは管理者だけです。");
-      return false;
+      setError("招待リンクを作れるのは管理者だけです。");
+      return null;
     }
-    if (!firestore) return true;
+    const normalizedLabel = label.trim().slice(0, 30) || "友達グループ";
+    const normalizedMaxUses = Math.max(2, Math.min(50, Math.round(maxUses)));
+    const normalizedValidDays = Math.max(1, Math.min(30, Math.round(validDays)));
+    const token = randomInviteToken();
+    const inviteId = await inviteIdForToken(token);
+    if (!firestore) return inviteUrl(token);
     const db = firestore;
-    let success = true;
+    let result: string | null = null;
     await run(async () => {
-      try {
-        await setDoc(doc(db, "allowedEmails", normalizedEmail), {
-          email: normalizedEmail,
+      const batch = writeBatch(db);
+      batch.set(doc(db, "groupInvites", inviteId), {
+          label: normalizedLabel,
+          createdBy: currentMember.id,
+          createdAt: serverTimestamp(),
+          expiresAt: Timestamp.fromDate(new Date(Date.now() + normalizedValidDays * 24 * 60 * 60 * 1_000)),
+          maxUses: normalizedMaxUses,
+          usedCount: 0,
+          active: true,
+          updatedAt: serverTimestamp(),
+        });
+      batch.set(doc(db, "groupInviteSecrets", inviteId), {
+          token,
           invitedBy: currentMember.id,
           createdAt: serverTimestamp(),
         });
-      } catch (inviteError) {
-        success = false;
-        throw inviteError;
-      }
+      await batch.commit();
+      result = inviteUrl(token);
     });
-    return success;
+    return result;
+  }, [currentMember, run]);
+
+  const getGroupInviteUrl = useCallback(async (inviteId: string): Promise<string | null> => {
+    if (!currentMember || currentMember.role !== "admin" || !firestore) return null;
+    const secretSnapshot = await getDoc(doc(firestore, "groupInviteSecrets", inviteId));
+    const token = secretSnapshot.exists() ? String(secretSnapshot.data().token ?? "") : "";
+    return /^[A-Za-z0-9_-]{32}$/.test(token) ? inviteUrl(token) : null;
+  }, [currentMember]);
+
+  const revokeGroupInvite = useCallback(async (inviteId: string) => {
+    if (!currentMember || currentMember.role !== "admin") {
+      setError("招待リンクを停止できるのは管理者だけです。");
+      return;
+    }
+    if (!firestore) {
+      setGroupInvites((current) => current.map((invite) => invite.id === inviteId ? { ...invite, active: false } : invite));
+      return;
+    }
+    const db = firestore;
+    await run(() => updateDoc(doc(db, "groupInvites", inviteId), { active: false, updatedAt: serverTimestamp() }));
   }, [currentMember, run]);
 
   const setMemberActive = useCallback(async (memberId: string, active: boolean) => {
@@ -846,6 +981,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     activities,
     reactions,
     workoutPresets,
+    groupInvites,
+    hasPendingInvite,
     busy,
     error,
     signIn,
@@ -858,7 +995,9 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     updateProfile,
     updateGoal,
     updatePreferences,
-    inviteMember,
+    createGroupInvite,
+    getGroupInviteUrl,
+    revokeGroupInvite,
     setMemberActive,
     toggleReaction,
     markActivitiesRead,
@@ -867,7 +1006,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     recordExerciseSet,
     updateSession,
     deleteSession,
-  }), [activities, authUser?.email, busy, cancelCheckIn, checkIn, checkOut, clearTodayPlan, currentMember, deleteSession, deleteWorkoutPreset, error, inviteMember, managedMembers, markActivitiesRead, members, plans, reactions, recordExerciseSet, saveWorkoutPreset, sessions, setMemberActive, setTodayPlan, signIn, signOut, status, toggleReaction, updateGoal, updatePreferences, updateProfile, updateSession, workoutPresets]);
+  }), [activities, authUser?.email, busy, cancelCheckIn, checkIn, checkOut, clearTodayPlan, createGroupInvite, currentMember, deleteSession, deleteWorkoutPreset, error, getGroupInviteUrl, groupInvites, hasPendingInvite, managedMembers, markActivitiesRead, members, plans, reactions, recordExerciseSet, revokeGroupInvite, saveWorkoutPreset, sessions, setMemberActive, setTodayPlan, signIn, signOut, status, toggleReaction, updateGoal, updatePreferences, updateProfile, updateSession, workoutPresets]);
 
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }

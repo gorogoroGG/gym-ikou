@@ -26,6 +26,19 @@ service cloud.firestore {
       return isMember() && memberData().role == 'admin';
     }
 
+    function validInviteClaim(inviteId) {
+      return signedIn()
+        && inviteId is string
+        && inviteId.size() == 43
+        && exists(/databases/$(database)/documents/groupInvites/$(inviteId))
+        && get(/databases/$(database)/documents/groupInvites/$(inviteId)).data.active == true
+        && request.time < get(/databases/$(database)/documents/groupInvites/$(inviteId)).data.expiresAt
+        && get(/databases/$(database)/documents/groupInvites/$(inviteId)).data.usedCount
+          < get(/databases/$(database)/documents/groupInvites/$(inviteId)).data.maxUses
+        && getAfter(/databases/$(database)/documents/groupInvites/$(inviteId)).data.usedCount
+          == get(/databases/$(database)/documents/groupInvites/$(inviteId)).data.usedCount + 1;
+    }
+
     match /allowedEmails/{email} {
       allow get: if signedIn() && request.auth.token.email == email;
       allow list: if false;
@@ -33,16 +46,16 @@ service cloud.firestore {
     }
 
     match /members/{uid} {
-      allow get: if isMember()
-        || (signedIn() && request.auth.uid == uid && allowedEmail());
+      allow get: if isMember() || (signedIn() && request.auth.uid == uid);
       allow list: if isMember();
 
       allow create: if signedIn()
         && request.auth.uid == uid
-        && allowedEmail()
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.role == 'member'
-        && request.resource.data.active == true;
+        && request.resource.data.active == true
+        && (allowedEmail()
+          || validInviteClaim(request.resource.data.get('joinedWithInvite', '')));
 
       allow update: if isAdmin()
         || (isMember()
@@ -53,6 +66,41 @@ service cloud.firestore {
           ]));
 
       allow delete: if isAdmin();
+    }
+
+    match /groupInvites/{inviteId} {
+      allow get: if signedIn();
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && inviteId.size() == 43
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.label is string
+        && request.resource.data.maxUses is int
+        && request.resource.data.maxUses >= 2
+        && request.resource.data.maxUses <= 50
+        && request.resource.data.usedCount == 0
+        && request.resource.data.active == true
+        && request.resource.data.expiresAt > request.time;
+
+      allow update: if isAdmin()
+        || (signedIn()
+          && !exists(/databases/$(database)/documents/members/$(request.auth.uid))
+          && existsAfter(/databases/$(database)/documents/members/$(request.auth.uid))
+          && getAfter(/databases/$(database)/documents/members/$(request.auth.uid)).data.joinedWithInvite == inviteId
+          && resource.data.active == true
+          && request.time < resource.data.expiresAt
+          && resource.data.usedCount < resource.data.maxUses
+          && request.resource.data.usedCount == resource.data.usedCount + 1
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'usedCount', 'updatedAt'
+          ]));
+
+      allow delete: if isAdmin();
+    }
+
+    match /groupInviteSecrets/{inviteId} {
+      allow read, create, update, delete: if isAdmin();
     }
 
     match /plans/{planId} {

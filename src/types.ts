@@ -19,7 +19,19 @@ export interface Member {
   photoUrl: string | null;
   profileCompleted: boolean;
   lastReadActivityAt: Date | null;
+  joinedWithInvite: string | null;
   preferences: MemberPreferences;
+}
+
+export interface GroupInvite {
+  id: string;
+  label: string;
+  createdBy: string;
+  createdAt: Date;
+  expiresAt: Date;
+  maxUses: number;
+  usedCount: number;
+  active: boolean;
 }
 
 export type ActivityType = "plan_going" | "plan_rest" | "check_in" | "check_out" | "cheer";
