@@ -35,7 +35,9 @@ import {
   Zap,
 } from "lucide-react";
 import { firebaseHostingUrl } from "./firebase";
+import { disablePushNotifications, enablePushNotifications, listenForForegroundPush, pushState, type PushState } from "./pushNotifications";
 import { useAppData } from "./AppDataContext";
+import { WorkoutMode, WorkoutPresetManager } from "./WorkoutMode";
 import {
   dateKey,
   formatDuration,
@@ -109,31 +111,6 @@ function elapsedClock(start: Date, end = new Date()): string {
   return [hours, minutes, seconds].map((value) => String(value).padStart(2, "0")).join(":");
 }
 
-function ConfirmModal({ title, body, confirmLabel, busy, tone = "primary", onConfirm, onClose }: {
-  title: string;
-  body: string;
-  confirmLabel: string;
-  busy: boolean;
-  tone?: "primary" | "danger";
-  onConfirm: () => Promise<void>;
-  onClose: () => void;
-}) {
-  return (
-    <div className="modal-backdrop confirm-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target && !busy) onClose(); }}>
-      <section className="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-        <span className={`confirm-mark ${tone}`}><Dumbbell size={22} /></span>
-        <p>確認</p>
-        <h2 id="confirm-title">{title}</h2>
-        <span>{body}</span>
-        <div>
-          <button disabled={busy} className="confirm-secondary" onClick={onClose}>戻る</button>
-          <button disabled={busy} className={`confirm-submit ${tone}`} onClick={() => void onConfirm()}>{busy ? <LoaderCircle className="spin" size={18} /> : confirmLabel}</button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
 function monthSessions(sessions: WorkoutSession[], date = new Date()): WorkoutSession[] {
   const start = startOfMonth(date).getTime();
   const end = new Date(date.getFullYear(), date.getMonth() + 1, 1).getTime();
@@ -152,49 +129,130 @@ function rankingFor(members: Member[], sessions: WorkoutSession[]): RankingEntry
   });
 }
 
+function weekStart(date: Date): Date {
+  const start = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const mondayOffset = (start.getDay() + 6) % 7;
+  start.setDate(start.getDate() - mondayOffset);
+  return start;
+}
+
+function weeklyStreak(sessions: WorkoutSession[], now = new Date()): number {
+  const visitedWeeks = new Set(sessions.map((session) => dateKey(weekStart(session.checkInAt))));
+  const cursor = weekStart(now);
+  if (!visitedWeeks.has(dateKey(cursor))) cursor.setDate(cursor.getDate() - 7);
+  let streak = 0;
+  while (visitedWeeks.has(dateKey(cursor))) {
+    streak += 1;
+    cursor.setDate(cursor.getDate() - 7);
+  }
+  return streak;
+}
+
+function activityText(type: string, actorName: string, targetName?: string, emoji?: string | null): string {
+  if (type === "plan_going") return `${actorName}さんが「行く」にしました`;
+  if (type === "plan_rest") return `${actorName}さんが今日は休む予定です`;
+  if (type === "check_in") return `${actorName}さんがジムに着きました`;
+  if (type === "check_out") return `${actorName}さんがジムを出ました`;
+  if (type === "cheer") return `${actorName}さんが${targetName ?? "仲間"}さんに ${emoji ?? "🔥"} を送りました`;
+  return `${actorName}さんの更新があります`;
+}
+
+function relativeTime(date: Date, now = new Date()): string {
+  const seconds = Math.max(0, Math.floor((now.getTime() - date.getTime()) / 1_000));
+  if (seconds < 60) return "たった今";
+  if (seconds < 3_600) return `${Math.floor(seconds / 60)}分前`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}時間前`;
+  return `${Math.floor(seconds / 86_400)}日前`;
+}
+
+function ActivityPanel({ onClose }: { onClose: () => void }) {
+  const { activities, currentMember, members, markActivitiesRead } = useAppData();
+  const visible = activities.filter((activity) => activity.actorUid !== currentMember?.id);
+  useEffect(() => {
+    void markActivitiesRead();
+  }, [markActivitiesRead]);
+  return (
+    <div className="modal-backdrop activity-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}>
+      <section className="activity-panel" role="dialog" aria-modal="true" aria-labelledby="activity-title">
+        <header><div><p>みんなの動き</p><h2 id="activity-title">通知</h2></div><button onClick={onClose} aria-label="閉じる"><X size={20} /></button></header>
+        <div className="activity-list">
+          {visible.map((activity) => {
+            const actor = members.find((member) => member.id === activity.actorUid);
+            const target = members.find((member) => member.id === activity.targetUid);
+            if (!actor) return null;
+            return <article key={activity.id}><Avatar member={actor} size="small" /><div><strong>{activityText(activity.type, actor.name, target?.name, activity.emoji)}</strong><span>{relativeTime(activity.createdAt)}</span></div></article>;
+          })}
+          {visible.length === 0 && <p className="empty-row">まだ通知はありません。みんなの予定や到着がここに表示されます。</p>}
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function HomeScreen() {
-  const { currentMember, members, plans, sessions, busy, setTodayPlan, checkIn, checkOut, cancelCheckIn } = useAppData();
+  const { currentMember, members, plans, sessions, activities, reactions, busy, setTodayPlan, clearTodayPlan, checkIn, toggleReaction } = useAppData();
   const now = useNow();
-  const [confirmation, setConfirmation] = useState<"checkout" | "cancel" | null>(null);
-  if (!currentMember) return null;
+  const [showActivities, setShowActivities] = useState(false);
+  const [snackbar, setSnackbar] = useState<{ message: string; previous: { status: "going" | "rest"; plannedTime: string | null } | null } | null>(null);
+  const currentId = currentMember?.id ?? "";
 
   const today = dateKey(now);
-  const currentPlan = plans.find((plan) => plan.uid === currentMember.id && plan.date === today);
+  const currentPlan = plans.find((plan) => plan.uid === currentId && plan.date === today);
   const currentStatus = currentPlan?.status ?? null;
-  const todaySession = sessions.find((session) => session.uid === currentMember.id && session.date === today);
+  const todaySession = sessions.find((session) => session.uid === currentId && session.date === today);
   const activeSession = todaySession && !todaySession.checkOutAt ? todaySession : null;
   const completedToday = todaySession?.checkOutAt ? todaySession : null;
-  const currentMonthSessions = monthSessions(sessions, now).filter((session) => session.uid === currentMember.id);
+  const currentMonthSessions = monthSessions(sessions, now).filter((session) => session.uid === currentId);
   const currentMinutes = currentMonthSessions.filter((session) => session.checkOutAt).reduce((sum, session) => sum + minutesForSession(session), 0);
 
-  const people = members.filter((member) => member.id !== currentMember.id).map((member) => {
+  const people = members.filter((member) => member.id !== currentId).map((member) => {
     const todayRecord = sessions.find((session) => session.uid === member.id && session.date === today);
     const active = todayRecord && !todayRecord.checkOutAt ? todayRecord : null;
     const plan = plans.find((item) => item.uid === member.id && item.date === today);
-    if (active) return { member, active: true, completed: false, state: "いまジムにいる", detail: elapsedClock(active.checkInAt, now) };
-    if (todayRecord?.checkOutAt) return { member, active: false, completed: true, state: "今日のジム完了", detail: formatDuration(minutesForSession(todayRecord)) };
-    if (plan?.status === "going") return { member, active: false, completed: false, state: "行く予定", detail: plan.plannedTime ? `${plan.plannedTime}ごろ` : "時間は未定" };
-    if (plan?.status === "rest") return { member, active: false, completed: false, state: "行かない予定", detail: "今日は休む" };
-    return { member, active: false, completed: false, state: "まだ未回答", detail: "—" };
+    if (active) return { member, kind: "inside" as const, state: "いまジムにいる", detail: elapsedClock(active.checkInAt, now) };
+    if (todayRecord?.checkOutAt) return { member, kind: "complete" as const, state: "今日のジム完了", detail: formatDuration(minutesForSession(todayRecord)) };
+    if (plan?.status === "going") return { member, kind: "going" as const, state: "行く予定", detail: plan.plannedTime ? `${plan.plannedTime}ごろ` : "時間は未定" };
+    if (plan?.status === "rest") return { member, kind: "rest" as const, state: "行かない予定", detail: "今日は休む" };
+    return { member, kind: "unanswered" as const, state: "まだ未回答", detail: "予定待ち" };
   });
-  const goingCount = people.filter((person) => person.active || person.completed || plans.some((plan) => plan.uid === person.member.id && plan.date === today && plan.status === "going")).length + (todaySession || currentStatus === "going" ? 1 : 0);
+  const groups = [
+    { id: "inside", label: "いまジム", people: people.filter((person) => person.kind === "inside") },
+    { id: "going", label: "行く予定", people: people.filter((person) => person.kind === "going") },
+    { id: "complete", label: "完了", people: people.filter((person) => person.kind === "complete") },
+    { id: "other", label: "休み・未回答", people: people.filter((person) => person.kind === "rest" || person.kind === "unanswered") },
+  ];
+  const goingCount = people.filter((person) => ["inside", "complete", "going"].includes(person.kind)).length + (todaySession || currentStatus === "going" ? 1 : 0);
+  const unreadCount = activities.filter((activity) => activity.actorUid !== currentId && (!currentMember?.lastReadActivityAt || activity.createdAt > currentMember.lastReadActivityAt)).length;
   const dateLabel = `${now.getMonth() + 1}月${now.getDate()}日　${weekdayLabels[now.getDay()]}曜日`;
 
-  const finishWorkout = async () => {
-    await checkOut();
-    setConfirmation(null);
+  useEffect(() => {
+    if (!snackbar) return;
+    const timer = window.setTimeout(() => setSnackbar(null), 4_500);
+    return () => window.clearTimeout(timer);
+  }, [snackbar]);
+
+  const changePlan = async (status: "going" | "rest") => {
+    const previous = currentPlan ? { status: currentPlan.status, plannedTime: currentPlan.plannedTime } : null;
+    await setTodayPlan(status);
+    setSnackbar({ message: status === "going" ? "今日の予定を「行く」にしました" : "今日の予定を「行かない」にしました", previous });
   };
 
-  const cancelArrival = async () => {
-    await cancelCheckIn();
-    setConfirmation(null);
+  const undoPlan = async () => {
+    if (!snackbar) return;
+    const previous = snackbar.previous;
+    setSnackbar(null);
+    if (previous) await setTodayPlan(previous.status, previous.plannedTime);
+    else await clearTodayPlan();
   };
+
+  if (!currentMember) return null;
+  if (activeSession) return <WorkoutMode session={activeSession} />;
 
   return (
     <main className="screen home-screen">
       <div className="topbar">
         <div className="brand-mark"><span>ジム行く？</span></div>
-        <button className="icon-button" aria-label="通知"><Bell size={19} /></button>
+        <button className="icon-button notification-button" aria-label={`通知${unreadCount ? `${unreadCount}件` : ""}`} onClick={() => setShowActivities(true)}><Bell size={19} />{unreadCount > 0 && <span>{Math.min(unreadCount, 9)}</span>}</button>
       </div>
 
       <section className="hello-row">
@@ -202,14 +260,7 @@ function HomeScreen() {
         <Avatar member={currentMember} size="large" />
       </section>
 
-      {activeSession ? (
-        <section className="gym-state-card is-inside">
-          <div className="inside-heading"><span className="live-pulse" /><strong>現在ジムにいます</strong></div>
-          <div className="elapsed-panel"><span>経過時間</span><strong>{elapsedClock(activeSession.checkInAt, now)}</strong><small>{activeSession.checkInAt.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })} に到着</small></div>
-          <button disabled={busy} className="leave-gym-button" onClick={() => setConfirmation("checkout")}><Check size={22} /><span><small>退出時刻を記録</small>ジムを出る</span><ArrowRight size={22} /></button>
-          <button disabled={busy} className="cancel-arrival-button" onClick={() => setConfirmation("cancel")}><X size={15} />到着した記録を取り消す</button>
-        </section>
-      ) : completedToday ? (
+      {completedToday ? (
         <section className="gym-state-card is-complete">
           <span className="complete-icon"><Check size={26} /></span>
           <p>本日の記録</p>
@@ -222,19 +273,19 @@ function HomeScreen() {
         <section className="gym-state-card is-going">
           <div className="plan-state-heading"><span><MapPin size={17} />今日の予定</span><strong>ジムに行く</strong><p>着いたら下のボタンを押してください。</p></div>
           <button disabled={busy} className="arrive-button" onClick={() => void checkIn()}><span className="action-icon">{busy ? <LoaderCircle className="spin" size={20} /> : <Dumbbell size={22} />}</span><span><small>到着時刻を記録</small>ジムに着いた</span><ArrowRight size={22} /></button>
-          <button disabled={busy} className="switch-plan-button" onClick={() => void setTodayPlan("rest")}><TimerReset size={16} />行かない予定に変更</button>
+          <button disabled={busy} className="switch-plan-button" onClick={() => void changePlan("rest")}><TimerReset size={16} />行かない予定に変更</button>
         </section>
       ) : currentStatus === "rest" ? (
         <section className="gym-state-card is-rest">
           <div className="plan-state-heading"><span><TimerReset size={17} />今日の予定</span><strong>今日は行かない</strong><p>予定が変わっても、すぐ切り替えられます。</p></div>
-          <button disabled={busy} className="change-to-going-button" onClick={() => void setTodayPlan("going")}><Zap size={19} /><span><small>予定を変更</small>やっぱりジムに行く</span><ArrowRight size={21} /></button>
+          <button disabled={busy} className="change-to-going-button" onClick={() => void changePlan("going")}><Zap size={19} /><span><small>予定を変更</small>やっぱりジムに行く</span><ArrowRight size={21} /></button>
         </section>
       ) : (
         <section className="gym-state-card is-unanswered">
           <div className="question-heading"><span>今日の予定</span><h2>ジム、どうする？</h2><p>いまの気分で選んでOK。あとから変更できます。</p></div>
           <div className="first-plan-actions" role="group" aria-label="今日の予定">
-            <button disabled={busy} className="choose-going" onClick={() => void setTodayPlan("going")}><Zap size={20} /><span><small>今日は</small>ジムに行く</span><ArrowRight size={20} /></button>
-            <button disabled={busy} className="choose-rest" onClick={() => void setTodayPlan("rest")}><TimerReset size={18} />今日は行かない</button>
+            <button disabled={busy} className="choose-going" onClick={() => void changePlan("going")}><Zap size={20} /><span><small>今日は</small>ジムに行く</span><ArrowRight size={20} /></button>
+            <button disabled={busy} className="choose-rest" onClick={() => void changePlan("rest")}><TimerReset size={18} />今日は行かない</button>
           </div>
         </section>
       )}
@@ -244,13 +295,24 @@ function HomeScreen() {
           <div><span className="mini-live" /><h2>今日のメンバー</h2></div>
           <span className="count-pill">{goingCount}人が行く予定</span>
         </div>
-        <div className="people-strip">
-          {people.map((person) => (
-            <article className={`person-card ${person.active ? "active-person" : ""}`} key={person.member.id}>
-              <div className="person-avatar-wrap"><Avatar member={person.member} />{person.active && <span className="online-dot" />}</div>
-              <strong>{person.member.name}</strong><span>{person.state}</span><small>{person.detail}</small>
-            </article>
-          ))}
+        <div className="member-groups">
+          {groups.filter((group) => group.people.length > 0).map((group) => <section className={`member-group group-${group.id}`} key={group.id}>
+            <header><strong>{group.label}</strong><span>{group.people.length}</span></header>
+            <div>{group.people.map((person) => {
+              const memberReactions = reactions.filter((reaction) => reaction.targetUid === person.member.id);
+              return <article className="member-status-row" key={person.member.id}>
+                <div className="person-avatar-wrap"><Avatar member={person.member} size="small" />{person.kind === "inside" && <span className="online-dot" />}</div>
+                <p><strong>{person.member.name}</strong><span>{person.state} · {person.detail}</span></p>
+                <div className="cheer-actions" aria-label={`${person.member.name}さんを応援`}>
+                  {["🔥", "💪", "👏"].map((emoji) => {
+                    const count = memberReactions.filter((reaction) => reaction.emoji === emoji).length;
+                    const mine = memberReactions.some((reaction) => reaction.emoji === emoji && reaction.actorUid === currentMember.id);
+                    return <button className={mine ? "selected" : ""} disabled={busy} key={emoji} onClick={() => void toggleReaction(person.member.id, emoji)}>{emoji}{count > 0 && <small>{count}</small>}</button>;
+                  })}
+                </div>
+              </article>;
+            })}</div>
+          </section>)}
           {people.length === 0 && <p className="empty-row">ほかのメンバーが参加すると、ここに表示されます。</p>}
         </div>
       </section>
@@ -259,8 +321,8 @@ function HomeScreen() {
         <div><span className="stat-icon"><TrendingUp size={18} /></span><p>今月の回数<strong>{currentMonthSessions.length}<small>回</small></strong></p></div>
         <div><span className="stat-icon"><Clock3 size={18} /></span><p>合計時間<strong>{formatDuration(currentMinutes)}</strong></p></div>
       </section>
-      {confirmation === "checkout" && <ConfirmModal title="ジムを出ますか？" body="いまの時刻で終了し、今日の回数と時間を記録します。" confirmLabel="ジムを出る" busy={busy} onConfirm={finishWorkout} onClose={() => setConfirmation(null)} />}
-      {confirmation === "cancel" && <ConfirmModal title="到着を取り消しますか？" body="間違えて押した場合に使います。今回の滞在時間は記録されません。" confirmLabel="記録を取り消す" tone="danger" busy={busy} onConfirm={cancelArrival} onClose={() => setConfirmation(null)} />}
+      {showActivities && <ActivityPanel onClose={() => setShowActivities(false)} />}
+      {snackbar && <div className="snackbar" role="status"><span><Check size={16} />{snackbar.message}</span><button onClick={() => void undoPlan()}>元に戻す</button></div>}
     </main>
   );
 }
@@ -320,6 +382,12 @@ function HistoryScreen() {
     return { label: `${date.getMonth() + 1}月`, count: monthSessions(ownedSessions, date).length };
   });
   const maxCount = Math.max(1, ...monthBuckets.map((month) => month.count));
+  const streak = weeklyStreak(ownedSessions, now);
+  const bestMonth = Math.max(0, ...monthBuckets.map((month) => month.count));
+  const firstWeekday = new Date(now.getFullYear(), now.getMonth(), 1).getDay();
+  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const visitedDays = new Set(currentSessions.map((session) => session.checkInAt.getDate()));
+  const calendarCells = Array.from({ length: firstWeekday + daysInMonth }, (_, index) => index < firstWeekday ? null : index - firstWeekday + 1);
 
   return (
     <main className="screen history-screen">
@@ -335,6 +403,15 @@ function HistoryScreen() {
           <div><Flame size={17} /><span>目標まで<strong>あと{Math.max(0, currentMember.monthlyGoal - currentSessions.length)}回</strong></span></div>
         </div>
       </section>
+      <section className="streak-card">
+        <div><span><Flame size={18} /></span><p>連続記録<strong>{streak}週間</strong><small>週1回以上を続けた週</small></p></div>
+        <div><span><Trophy size={18} /></span><p>自己ベスト<strong>月{bestMonth}回</strong><small>直近7か月の最高</small></p></div>
+      </section>
+      <section className="calendar-card">
+        <header><div><CalendarDays size={17} /><strong>{now.getFullYear()}年 {now.getMonth() + 1}月</strong></div><span>{visitedDays.size}日</span></header>
+        <div className="calendar-weekdays">{weekdayLabels.map((label) => <span key={label}>{label}</span>)}</div>
+        <div className="calendar-grid">{calendarCells.map((day, index) => <span key={`${day ?? "blank"}-${index}`} className={`${day && visitedDays.has(day) ? "visited" : ""} ${day === now.getDate() ? "today" : ""}`}>{day}</span>)}</div>
+      </section>
       <section className="timeline-section">
         <div className="section-title"><div><h2>{now.getMonth() + 1}月の記録</h2></div><span className="count-pill">{currentSessions.length}件</span></div>
         <div className="timeline">
@@ -346,6 +423,10 @@ function HistoryScreen() {
                 <div><span className="workout-symbol"><Dumbbell size={18} /></span><p><strong>{session.label}</strong><small>{session.checkInAt.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })} — {session.checkOutAt?.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) ?? "利用中"}</small></p></div>
                 <button aria-label="記録を修正" onClick={() => setEditingSession(session)}><MoreHorizontal size={19} /></button>
                 <footer><span><Clock3 size={14} /> {formatDuration(minutesForSession(session))}</span><span><Check size={14} /> {session.checkOutAt ? "記録済み" : "利用中"}</span></footer>
+                {session.setLogs.length > 0 && <div className="workout-log-summary">{Array.from(new Set(session.setLogs.map((log) => log.name))).map((name) => {
+                  const logs = session.setLogs.filter((log) => log.name === name);
+                  return <span key={name}><Dumbbell size={12} /><strong>{name}</strong>{logs.length}セット・{logs.reduce((sum, log) => sum + log.reps, 0)}回</span>;
+                })}</div>}
               </div>
             </article>
           ))}
@@ -490,12 +571,37 @@ function Toggle({ on, onChange, disabled }: { on: boolean; onChange: (next: bool
   return <button disabled={disabled} className={`toggle ${on ? "on" : ""}`} onClick={() => onChange(!on)} aria-label={on ? "オン" : "オフ"}><span /></button>;
 }
 
+function MemberManagement({ onClose }: { onClose: () => void }) {
+  const { currentMember, managedMembers, busy, setMemberActive } = useAppData();
+  const active = managedMembers.filter((member) => member.active);
+  const inactive = managedMembers.filter((member) => !member.active);
+  const isAdmin = currentMember?.role === "admin";
+  return (
+    <div className="modal-backdrop member-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}>
+      <section className="member-manager" role="dialog" aria-modal="true" aria-labelledby="member-manager-title">
+        <header><div><p>グループ設定</p><h2 id="member-manager-title">メンバー管理</h2></div><button onClick={onClose} aria-label="閉じる"><X size={20} /></button></header>
+        {!isAdmin && <p className="manager-note">メンバーの利用停止や再開は管理者だけが変更できます。</p>}
+        <div className="managed-section"><h3>参加中 <span>{active.length}</span></h3>{active.map((member) => <article key={member.id}><Avatar member={member} size="small" /><p><strong>{member.name}{member.id === currentMember?.id && "（自分）"}</strong><small>{member.email}</small></p>{isAdmin && member.id !== currentMember?.id && <button disabled={busy} className="disable-member" onClick={() => void setMemberActive(member.id, false)}>利用停止</button>}</article>)}</div>
+        {inactive.length > 0 && <div className="managed-section inactive"><h3>利用停止中 <span>{inactive.length}</span></h3>{inactive.map((member) => <article key={member.id}><Avatar member={member} size="small" /><p><strong>{member.name}</strong><small>{member.email}</small></p>{isAdmin && <button disabled={busy} className="enable-member" onClick={() => void setMemberActive(member.id, true)}>再開する</button>}</article>)}</div>}
+      </section>
+    </div>
+  );
+}
+
 function SettingsScreen() {
   const { status, currentMember, members, sessions, busy, signOut, updateGoal, updatePreferences, inviteMember } = useAppData();
   const [showInvite, setShowInvite] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteSent, setInviteSent] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
+  const [showMembers, setShowMembers] = useState(false);
+  const [showWorkoutPresets, setShowWorkoutPresets] = useState(false);
+  const [pushStatus, setPushStatus] = useState<PushState>("default");
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
+  useEffect(() => {
+    void pushState().then(setPushStatus);
+  }, []);
   if (!currentMember) return null;
   const currentCount = monthSessions(sessions).filter((session) => session.uid === currentMember.id).length;
 
@@ -510,6 +616,28 @@ function SettingsScreen() {
     if (!(await inviteMember(inviteEmail))) return;
     setInviteSent(true);
     await shareInvite();
+  };
+
+  const changePush = async () => {
+    setPushBusy(true);
+    setPushError(null);
+    try {
+      if (pushStatus === "enabled") {
+        await disablePushNotifications(currentMember.id);
+        await updatePreferences({ checkInNotifications: false });
+        setPushStatus("default");
+      } else {
+        const next = await enablePushNotifications(currentMember.id, true);
+        setPushStatus(next);
+        if (next === "enabled") await updatePreferences({ checkInNotifications: true });
+        else if (next === "denied") setPushError("iPhoneの設定で、このアプリの通知を許可してください。");
+        else if (next === "unconfigured") setPushError("プッシュ通知の送信設定がまだ完了していません。");
+      }
+    } catch {
+      setPushError("通知を設定できませんでした。通信を確認してもう一度お試しください。");
+    } finally {
+      setPushBusy(false);
+    }
   };
 
   return (
@@ -531,14 +659,20 @@ function SettingsScreen() {
 
       <p className="settings-label">通知</p>
       <section className="settings-list">
-        <div><span className="setting-icon"><Bell size={19} /></span><p><strong>仲間のチェックイン</strong><small>誰かがジムに着いたとき</small></p><Toggle disabled={busy} on={currentMember.preferences.checkInNotifications} onChange={(next) => void updatePreferences({ checkInNotifications: next })} /></div>
+        <div><span className="setting-icon"><Bell size={19} /></span><p><strong>プッシュ通知</strong><small>{pushStatus === "enabled" ? "アプリを閉じていても届きます" : pushStatus === "unsupported" ? "この端末では利用できません" : "みんなの到着や退出をお知らせ"}</small></p><button disabled={busy || pushBusy || pushStatus === "unsupported"} className={`push-control ${pushStatus === "enabled" ? "on" : ""}`} onClick={() => void changePush()}>{pushBusy ? "設定中" : pushStatus === "enabled" ? "オン" : "設定"}</button></div>
         <div><span className="setting-icon"><Clock3 size={19} /></span><p><strong>予定のリマインド</strong><small>予定時刻の30分前</small></p><Toggle disabled={busy} on={currentMember.preferences.planReminder} onChange={(next) => void updatePreferences({ planReminder: next })} /></div>
         <div><span className="setting-icon"><Trophy size={19} /></span><p><strong>週間レポート</strong><small>毎週日曜日にお知らせ</small></p><Toggle disabled={busy} on={currentMember.preferences.weeklyReport} onChange={(next) => void updatePreferences({ weeklyReport: next })} /></div>
+      </section>
+      {pushError && <p className="push-error">{pushError}</p>}
+
+      <p className="settings-label">トレーニング</p>
+      <section className="settings-list compact">
+        <button onClick={() => setShowWorkoutPresets(true)}><span className="setting-icon"><TimerReset size={19} /></span><p><strong>テンポプリセット</strong><small>種目ごとの動作・回数・休憩を設定</small></p><ChevronRight size={18} /></button>
       </section>
 
       <p className="settings-label">グループ</p>
       <section className="settings-list compact">
-        <button><span className="setting-icon"><UsersRound size={19} /></span><p><strong>いつものメンバー</strong><small>{members.length}人が参加中</small></p><ChevronRight size={18} /></button>
+        <button onClick={() => setShowMembers(true)}><span className="setting-icon"><UsersRound size={19} /></span><p><strong>いつものメンバー</strong><small>{members.length}人が参加中{currentMember.role === "admin" ? "・管理できます" : ""}</small></p><ChevronRight size={18} /></button>
         <button onClick={() => setShowInvite((current) => !current)}><span className="setting-icon"><UserRound size={19} /></span><p><strong>メンバーを招待</strong><small>{currentMember.role === "admin" ? "メールを許可してURLを共有" : "管理者に追加を依頼してください"}</small></p><ChevronRight size={18} /></button>
       </section>
       {showInvite && currentMember.role === "admin" && (
@@ -552,6 +686,8 @@ function SettingsScreen() {
       {status !== "demo" && <button disabled={busy} className="logout-button" onClick={() => void signOut()}><LogOut size={18} />ログアウト</button>}
       <p className="version">身内専用・試作版</p>
       {showProfile && <ProfileEditor onClose={() => setShowProfile(false)} />}
+      {showMembers && <MemberManagement onClose={() => setShowMembers(false)} />}
+      {showWorkoutPresets && <WorkoutPresetManager onClose={() => setShowWorkoutPresets(false)} />}
     </main>
   );
 }
@@ -575,18 +711,24 @@ function AccessScreen({ kind }: { kind: "login" | "pending" | "loading" | "error
 }
 
 export default function App() {
-  const { status, error, currentMember } = useAppData();
+  const { status, error, currentMember, sessions } = useAppData();
   const [activeTab, setActiveTab] = useState<TabId>("home");
   useLockViewportGestures();
+  useEffect(() => {
+    let unsubscribe: () => void = () => undefined;
+    void listenForForegroundPush().then((next) => { unsubscribe = next; });
+    return () => unsubscribe();
+  }, []);
 
   if (status === "loading") return <AccessScreen kind="loading" />;
   if (status === "signedOut") return <AccessScreen kind="login" />;
   if (status === "pendingApproval") return <AccessScreen kind="pending" />;
   if (status === "error") return <AccessScreen kind="error" />;
+  const trainingActive = Boolean(currentMember && sessions.some((session) => session.uid === currentMember.id && session.date === dateKey() && !session.checkOutAt) && activeTab === "home");
 
   return (
     <div className="app-stage">
-      <div className="phone-shell">
+      <div className={`phone-shell ${trainingActive ? "training-shell" : ""}`}>
         <div className="status-spacer" />
         {error && <div className="error-toast">{error}</div>}
         <div className="screen-wrap" key={activeTab}>
@@ -595,12 +737,12 @@ export default function App() {
           {activeTab === "history" && <HistoryScreen />}
           {activeTab === "settings" && <SettingsScreen />}
         </div>
-        <nav className="bottom-nav" aria-label="メインメニュー">
+        {!trainingActive && <nav className="bottom-nav" aria-label="メインメニュー">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             return <button key={tab.id} aria-current={activeTab === tab.id ? "page" : undefined} className={activeTab === tab.id ? "active" : ""} onClick={() => setActiveTab(tab.id)}><span><Icon size={21} strokeWidth={activeTab === tab.id ? 2.5 : 2} /></span><small>{tab.label}</small></button>;
           })}
-        </nav>
+        </nav>}
         {currentMember && !currentMember.profileCompleted && <ProfileEditor required />}
       </div>
     </div>

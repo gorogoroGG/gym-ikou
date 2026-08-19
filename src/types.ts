@@ -18,7 +18,55 @@ export interface Member {
   monthlyGoal: number;
   photoUrl: string | null;
   profileCompleted: boolean;
+  lastReadActivityAt: Date | null;
   preferences: MemberPreferences;
+}
+
+export type ActivityType = "plan_going" | "plan_rest" | "check_in" | "check_out" | "cheer";
+
+export interface Activity {
+  id: string;
+  actorUid: string;
+  targetUid: string | null;
+  type: ActivityType;
+  emoji: string | null;
+  createdAt: Date;
+}
+
+export interface CheerReaction {
+  id: string;
+  date: string;
+  actorUid: string;
+  targetUid: string;
+  emoji: string;
+  createdAt: Date;
+}
+
+export type TempoCue = "lift" | "hold" | "lower" | "rest";
+
+export interface TempoPhase {
+  id: string;
+  label: string;
+  seconds: number;
+  cue: TempoCue;
+}
+
+export interface WorkoutPreset {
+  id: string;
+  name: string;
+  phases: TempoPhase[];
+  reps: number;
+  sets: number;
+  preparationSeconds: number;
+  setRestSeconds: number;
+  builtIn: boolean;
+}
+
+export interface ExerciseSetLog {
+  presetId: string;
+  name: string;
+  reps: number;
+  completedAt: Date;
 }
 
 export interface DailyPlan {
@@ -38,6 +86,7 @@ export interface WorkoutSession {
   checkOutAt: Date | null;
   durationMinutes: number | null;
   label: string;
+  setLogs: ExerciseSetLog[];
 }
 
 export interface RankingEntry {

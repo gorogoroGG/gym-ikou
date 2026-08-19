@@ -2,7 +2,7 @@ import { getApp, getApps, initializeApp } from "firebase/app";
 import { browserLocalPersistence, getAuth, setPersistence } from "firebase/auth";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "firebase/firestore";
 
-const firebaseConfig = {
+export const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
@@ -26,15 +26,15 @@ export const isFirebaseHostingOrigin = Boolean(
   firebaseHostingUrl && window.location.origin === firebaseHostingUrl,
 );
 
-const app = isFirebaseConfigured
+export const firebaseApp = isFirebaseConfigured
   ? getApps().length > 0
     ? getApp()
     : initializeApp(firebaseConfig)
   : null;
 
-export const firebaseAuth = app ? getAuth(app) : null;
-export const firestore = app
-  ? initializeFirestore(app, {
+export const firebaseAuth = firebaseApp ? getAuth(firebaseApp) : null;
+export const firestore = firebaseApp
+  ? initializeFirestore(firebaseApp, {
       localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
     })
   : null;

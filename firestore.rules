@@ -49,7 +49,7 @@ service cloud.firestore {
           && request.auth.uid == uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'name', 'initials', 'color', 'monthlyGoal', 'photoUrl',
-            'profileCompleted', 'preferences', 'updatedAt'
+            'profileCompleted', 'preferences', 'lastReadActivityAt', 'updatedAt'
           ]));
 
       allow delete: if isAdmin();
@@ -87,10 +87,58 @@ service cloud.firestore {
           && request.resource.data.get('date', '') == resource.data.get('date', '')
           && (resource.data.checkOutAt == null || request.resource.data.checkOutAt != null)
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'checkInAt', 'checkOutAt', 'durationMinutes', 'label', 'updatedAt'
+            'checkInAt', 'checkOutAt', 'durationMinutes', 'label', 'updatedAt',
+            'setLogs'
           ]));
 
       allow delete: if isAdmin() || (isMember() && resource.data.uid == request.auth.uid);
+    }
+
+    match /activities/{activityId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.type in ['plan_going', 'plan_rest', 'check_in', 'check_out', 'cheer']
+        && request.resource.data.keys().hasOnly([
+          'actorUid', 'targetUid', 'type', 'emoji', 'createdAt'
+        ]);
+      allow update, delete: if false;
+    }
+
+    match /reactions/{reactionId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.targetUid != request.auth.uid
+        && request.resource.data.emoji in ['🔥', '💪', '👏']
+        && reactionId == request.resource.data.date + '_' + request.resource.data.targetUid + '_' + request.auth.uid + '_' + request.resource.data.emoji;
+      allow update: if false;
+      allow delete: if isMember() && resource.data.actorUid == request.auth.uid;
+    }
+
+    match /pushTokens/{tokenId} {
+      allow get, list: if isMember() && resource.data.uid == request.auth.uid;
+      allow create: if isMember()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.keys().hasOnly([
+          'uid', 'token', 'enabled', 'platform', 'updatedAt'
+        ]);
+      allow update: if isMember()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid;
+      allow delete: if isMember() && resource.data.uid == request.auth.uid;
+    }
+
+    match /workoutPresets/{presetId} {
+      allow read: if isMember() && resource.data.uid == request.auth.uid;
+      allow create: if isMember()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.phases is list
+        && request.resource.data.phases.size() > 0;
+      allow update: if isMember()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid;
+      allow delete: if isMember() && resource.data.uid == request.auth.uid;
     }
   }
 }

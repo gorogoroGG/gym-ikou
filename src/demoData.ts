@@ -7,11 +7,11 @@ const defaultPreferences = {
 };
 
 export const demoMembers: Member[] = [
-  { id: "me", name: "あなた", email: "you@example.com", initials: "自", color: "lime", role: "admin", active: true, monthlyGoal: 16, photoUrl: null, profileCompleted: true, preferences: defaultPreferences },
-  { id: "taku", name: "拓海", email: "taku@example.com", initials: "拓", color: "coral", role: "member", active: true, monthlyGoal: 14, photoUrl: null, profileCompleted: true, preferences: defaultPreferences },
-  { id: "yuta", name: "裕太", email: "yuta@example.com", initials: "裕", color: "blue", role: "member", active: true, monthlyGoal: 12, photoUrl: null, profileCompleted: true, preferences: defaultPreferences },
-  { id: "ken", name: "健", email: "ken@example.com", initials: "健", color: "yellow", role: "member", active: true, monthlyGoal: 10, photoUrl: null, profileCompleted: true, preferences: defaultPreferences },
-  { id: "mio", name: "美緒", email: "mio@example.com", initials: "美", color: "purple", role: "member", active: true, monthlyGoal: 8, photoUrl: null, profileCompleted: true, preferences: defaultPreferences },
+  { id: "me", name: "あなた", email: "you@example.com", initials: "自", color: "lime", role: "admin", active: true, monthlyGoal: 16, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, preferences: defaultPreferences },
+  { id: "taku", name: "拓海", email: "taku@example.com", initials: "拓", color: "coral", role: "member", active: true, monthlyGoal: 14, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, preferences: defaultPreferences },
+  { id: "yuta", name: "裕太", email: "yuta@example.com", initials: "裕", color: "blue", role: "member", active: true, monthlyGoal: 12, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, preferences: defaultPreferences },
+  { id: "ken", name: "健", email: "ken@example.com", initials: "健", color: "yellow", role: "member", active: true, monthlyGoal: 10, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, preferences: defaultPreferences },
+  { id: "mio", name: "美緒", email: "mio@example.com", initials: "美", color: "purple", role: "member", active: true, monthlyGoal: 8, photoUrl: null, profileCompleted: true, lastReadActivityAt: null, preferences: defaultPreferences },
 ];
 
 function at(dayOffset: number, hour: number, minute: number): Date {
@@ -31,6 +31,7 @@ function completed(id: string, uid: string, dayOffset: number, hour: number, min
     checkOutAt: new Date(start.getTime() + duration * 60_000),
     durationMinutes: duration,
     label,
+    setLogs: [],
   };
 }
 
@@ -44,7 +45,7 @@ export const demoSessions: WorkoutSession[] = [
   ...Array.from({ length: 10 }, (_, index) => completed(`yuta-${index}`, "yuta", index + 2, 20, 0, 54, "トレーニング")),
   ...Array.from({ length: 8 }, (_, index) => completed(`ken-${index}`, "ken", index + 3, 19, 30, 57, "トレーニング")),
   ...Array.from({ length: 6 }, (_, index) => completed(`mio-${index}`, "mio", index + 4, 18, 50, 49, "トレーニング")),
-  { id: "taku-active", uid: "taku", date: dateKey(), checkInAt: new Date(Date.now() - 42 * 60_000), checkOutAt: null, durationMinutes: null, label: "トレーニング" },
+  { id: "taku-active", uid: "taku", date: dateKey(), checkInAt: new Date(Date.now() - 42 * 60_000), checkOutAt: null, durationMinutes: null, label: "トレーニング", setLogs: [] },
 ];
 
 export const demoPlans: DailyPlan[] = [

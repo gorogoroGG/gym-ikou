@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "gym-ikou-notifications",
+  "main": "worker/notifications.ts",
+  "compatibility_date": "2026-08-19",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "FIREBASE_PROJECT_ID": "gym-ikou",
+    "FIREBASE_API_KEY": "AIzaSyBqTlJPDabEtroH6VutH9NdEtbzA02wPrs",
+    "ALLOWED_ORIGINS": "https://gym-ikou.firebaseapp.com,https://gym-ikou.web.app,https://gorogorogg.github.io,http://127.0.0.1:5173"
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  }
+}

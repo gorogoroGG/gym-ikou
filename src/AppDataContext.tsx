@@ -19,16 +19,19 @@ import {
 } from "firebase/auth";
 import {
   Timestamp,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  writeBatch,
   where,
   type DocumentData,
   type QuerySnapshot,
@@ -45,13 +48,21 @@ import {
   dateKey,
   initialsFor,
   startOfHistoryWindow,
+  type Activity,
+  type ActivityType,
+  type CheerReaction,
   type DailyPlan,
   type Member,
   type MemberColor,
   type MemberPreferences,
   type PlanStatus,
+  type TempoCue,
+  type TempoPhase,
+  type WorkoutPreset,
   type WorkoutSession,
 } from "./types";
+import { notifyPush } from "./pushNotifications";
+import { mergeWorkoutPresets } from "./workoutPresets";
 
 type AppStatus = "demo" | "loading" | "signedOut" | "pendingApproval" | "ready" | "error";
 
@@ -60,13 +71,18 @@ interface AppDataValue {
   currentMember: Member | null;
   signedInEmail: string | null;
   members: Member[];
+  managedMembers: Member[];
   plans: DailyPlan[];
   sessions: WorkoutSession[];
+  activities: Activity[];
+  reactions: CheerReaction[];
+  workoutPresets: WorkoutPreset[];
   busy: boolean;
   error: string | null;
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
   setTodayPlan: (status: PlanStatus, plannedTime?: string | null) => Promise<void>;
+  clearTodayPlan: () => Promise<void>;
   checkIn: () => Promise<void>;
   checkOut: () => Promise<void>;
   cancelCheckIn: () => Promise<void>;
@@ -74,6 +90,12 @@ interface AppDataValue {
   updateGoal: (goal: number) => Promise<void>;
   updatePreferences: (preferences: Partial<MemberPreferences>) => Promise<void>;
   inviteMember: (email: string) => Promise<boolean>;
+  setMemberActive: (memberId: string, active: boolean) => Promise<void>;
+  toggleReaction: (targetUid: string, emoji: string) => Promise<void>;
+  markActivitiesRead: () => Promise<void>;
+  saveWorkoutPreset: (preset: WorkoutPreset) => Promise<boolean>;
+  deleteWorkoutPreset: (presetId: string) => Promise<void>;
+  recordExerciseSet: (sessionId: string, preset: WorkoutPreset, reps: number) => Promise<void>;
   updateSession: (sessionId: string, checkInAt: Date, checkOutAt: Date | null, label: string) => Promise<boolean>;
   deleteSession: (sessionId: string) => Promise<void>;
 }
@@ -102,11 +124,64 @@ function memberFromDoc(id: string, data: DocumentData): Member {
     monthlyGoal: Number(data.monthlyGoal ?? 12),
     photoUrl: typeof data.photoUrl === "string" && data.photoUrl ? data.photoUrl : null,
     profileCompleted: data.profileCompleted === true,
+    lastReadActivityAt: data.lastReadActivityAt ? toDate(data.lastReadActivityAt) : null,
     preferences: {
       checkInNotifications: data.preferences?.checkInNotifications !== false,
       planReminder: data.preferences?.planReminder !== false,
       weeklyReport: data.preferences?.weeklyReport === true,
     },
+  };
+}
+
+function mapActivities(snapshot: QuerySnapshot<DocumentData>): Activity[] {
+  return snapshot.docs.map((item) => {
+    const data = item.data();
+    const type: ActivityType = ["plan_going", "plan_rest", "check_in", "check_out", "cheer"].includes(data.type)
+      ? data.type
+      : "plan_going";
+    return {
+      id: item.id,
+      actorUid: String(data.actorUid),
+      targetUid: data.targetUid ? String(data.targetUid) : null,
+      type,
+      emoji: data.emoji ? String(data.emoji) : null,
+      createdAt: toDate(data.createdAt),
+    };
+  });
+}
+
+function mapReactions(snapshot: QuerySnapshot<DocumentData>): CheerReaction[] {
+  return snapshot.docs.map((item) => {
+    const data = item.data();
+    return {
+      id: item.id,
+      date: String(data.date),
+      actorUid: String(data.actorUid),
+      targetUid: String(data.targetUid),
+      emoji: String(data.emoji),
+      createdAt: toDate(data.createdAt),
+    };
+  });
+}
+
+const tempoCues: TempoCue[] = ["lift", "hold", "lower", "rest"];
+
+function workoutPresetFromDoc(id: string, data: DocumentData): WorkoutPreset {
+  const phases = Array.isArray(data.phases) ? data.phases.map((item: DocumentData, index: number): TempoPhase => ({
+    id: String(item.id ?? `phase-${index + 1}`),
+    label: String(item.label ?? "動作"),
+    seconds: Math.max(0.5, Math.min(120, Number(item.seconds ?? 1))),
+    cue: tempoCues.includes(item.cue) ? item.cue : "hold",
+  })) : [];
+  return {
+    id: String(data.presetId ?? id),
+    name: String(data.name ?? "カスタム種目"),
+    phases,
+    reps: Math.max(1, Math.min(100, Number(data.reps ?? 10))),
+    sets: Math.max(1, Math.min(20, Number(data.sets ?? 3))),
+    preparationSeconds: Math.max(0, Math.min(30, Number(data.preparationSeconds ?? 5))),
+    setRestSeconds: Math.max(0, Math.min(600, Number(data.setRestSeconds ?? 60))),
+    builtIn: data.builtIn === true,
   };
 }
 
@@ -139,6 +214,12 @@ function mapSessions(snapshot: QuerySnapshot<DocumentData>): WorkoutSession[] {
       checkOutAt: data.checkOutAt ? toDate(data.checkOutAt) : null,
       durationMinutes: typeof data.durationMinutes === "number" ? data.durationMinutes : null,
       label: String(data.label ?? "トレーニング"),
+      setLogs: Array.isArray(data.setLogs) ? data.setLogs.map((log: DocumentData) => ({
+        presetId: String(log.presetId ?? "custom"),
+        name: String(log.name ?? "トレーニング"),
+        reps: Math.max(1, Number(log.reps ?? 1)),
+        completedAt: toDate(log.completedAt),
+      })) : [],
     };
   });
 }
@@ -158,8 +239,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AppStatus>(isFirebaseConfigured ? "loading" : "demo");
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [members, setMembers] = useState<Member[]>(isFirebaseConfigured ? [] : demoMembers);
+  const [managedMembers, setManagedMembers] = useState<Member[]>(isFirebaseConfigured ? [] : demoMembers);
   const [plans, setPlans] = useState<DailyPlan[]>(isFirebaseConfigured ? [] : demoPlans);
   const [sessions, setSessions] = useState<WorkoutSession[]>(isFirebaseConfigured ? [] : demoSessions);
+  const [activities, setActivities] = useState<Activity[]>([]);
+  const [reactions, setReactions] = useState<CheerReaction[]>([]);
+  const [presetOverrides, setPresetOverrides] = useState<WorkoutPreset[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const unsubscribeData = useRef<Array<() => void>>([]);
@@ -174,13 +259,16 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     const db = firestore;
     clearSubscriptions();
 
-    const membersQuery = query(collection(db, "members"), where("active", "==", true));
+    const membersQuery = query(collection(db, "members"));
     const plansQuery = query(collection(db, "plans"), where("date", "==", dateKey()));
     const sessionsQuery = query(
       collection(db, "sessions"),
       where("checkInAt", ">=", Timestamp.fromDate(startOfHistoryWindow())),
       orderBy("checkInAt", "desc"),
     );
+    const activitiesQuery = query(collection(db, "activities"), orderBy("createdAt", "desc"), limit(80));
+    const reactionsQuery = query(collection(db, "reactions"), where("date", "==", dateKey()));
+    const presetsQuery = query(collection(db, "workoutPresets"), where("uid", "==", user.uid));
 
     const onDataError = (snapshotError: Error) => {
       setError(friendlyError(snapshotError));
@@ -189,12 +277,18 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
     unsubscribeData.current = [
       onSnapshot(membersQuery, (snapshot) => {
-        const nextMembers = mapMembers(snapshot);
-        setMembers(nextMembers);
-        if (nextMembers.some((member) => member.id === user.uid)) setStatus("ready");
+        const allMembers = mapMembers(snapshot);
+        const self = allMembers.find((member) => member.id === user.uid);
+        setManagedMembers(allMembers);
+        setMembers(allMembers.filter((member) => member.active));
+        if (self?.active) setStatus("ready");
+        else setStatus("pendingApproval");
       }, onDataError),
       onSnapshot(plansQuery, (snapshot) => setPlans(mapPlans(snapshot)), onDataError),
       onSnapshot(sessionsQuery, (snapshot) => setSessions(mapSessions(snapshot)), onDataError),
+      onSnapshot(activitiesQuery, (snapshot) => setActivities(mapActivities(snapshot).slice(0, 80)), onDataError),
+      onSnapshot(reactionsQuery, (snapshot) => setReactions(mapReactions(snapshot)), onDataError),
+      onSnapshot(presetsQuery, (snapshot) => setPresetOverrides(snapshot.docs.map((item) => workoutPresetFromDoc(item.id, item.data()))), onDataError),
     ];
   }, [clearSubscriptions]);
 
@@ -217,8 +311,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       setError(null);
       if (!user) {
         setMembers([]);
+        setManagedMembers([]);
         setPlans([]);
         setSessions([]);
+        setActivities([]);
+        setReactions([]);
+        setPresetOverrides([]);
         setStatus("signedOut");
         return;
       }
@@ -227,6 +325,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       try {
         const memberRef = doc(db, "members", user.uid);
         const memberSnapshot = await getDoc(memberRef);
+        if (memberSnapshot.exists() && memberSnapshot.data().active === false) {
+          setStatus("pendingApproval");
+          return;
+        }
         if (!memberSnapshot.exists()) {
           const email = user.email ?? "";
           const name = user.displayName?.trim() || email.split("@")[0] || "メンバー";
@@ -240,6 +342,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
             monthlyGoal: 12,
             photoUrl: user.photoURL ?? null,
             profileCompleted: false,
+            lastReadActivityAt: null,
             preferences: {
               checkInNotifications: true,
               planReminder: true,
@@ -269,6 +372,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     const currentId = isFirebaseConfigured ? authUser?.uid : "me";
     return members.find((member) => member.id === currentId) ?? null;
   }, [authUser?.uid, members]);
+  const workoutPresets = useMemo(() => mergeWorkoutPresets(presetOverrides), [presetOverrides]);
 
   const run = useCallback(async (operation: () => Promise<void>) => {
     setBusy(true);
@@ -326,16 +430,41 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         ...current.filter((plan) => !(plan.uid === uid && plan.date === dateKey())),
         { id: `${dateKey()}_${uid}`, uid, date: dateKey(), status: planStatus, plannedTime, updatedAt: new Date() },
       ]);
+      setActivities((current) => [{ id: crypto.randomUUID(), actorUid: uid, targetUid: null, type: planStatus === "going" ? "plan_going" : "plan_rest", emoji: null, createdAt: new Date() }, ...current]);
       return;
     }
     const db = firestore;
-    await run(() => setDoc(doc(db, "plans", `${dateKey()}_${uid}`), {
-      uid,
-      date: dateKey(),
-      status: planStatus,
-      plannedTime,
-      updatedAt: serverTimestamp(),
-    }, { merge: true }));
+    await run(async () => {
+      const batch = writeBatch(db);
+      batch.set(doc(db, "plans", `${dateKey()}_${uid}`), {
+        uid,
+        date: dateKey(),
+        status: planStatus,
+        plannedTime,
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+      const activityRef = doc(collection(db, "activities"));
+      batch.set(activityRef, {
+        actorUid: uid,
+        targetUid: null,
+        type: planStatus === "going" ? "plan_going" : "plan_rest",
+        emoji: null,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      void notifyPush(activityRef.id).catch(() => undefined);
+    });
+  }, [currentMember?.id, run]);
+
+  const clearTodayPlan = useCallback(async () => {
+    const uid = currentMember?.id;
+    if (!uid) return;
+    if (!firestore) {
+      setPlans((current) => current.filter((plan) => !(plan.uid === uid && plan.date === dateKey())));
+      return;
+    }
+    const db = firestore;
+    await run(() => deleteDoc(doc(db, "plans", `${dateKey()}_${uid}`)));
   }, [currentMember?.id, run]);
 
   const checkIn = useCallback(async () => {
@@ -347,27 +476,40 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (!firestore) {
-      setSessions((current) => [{ id: `${today}_${uid}`, uid, date: today, checkInAt: new Date(), checkOutAt: null, durationMinutes: null, label: "トレーニング" }, ...current]);
+      setSessions((current) => [{ id: `${today}_${uid}`, uid, date: today, checkInAt: new Date(), checkOutAt: null, durationMinutes: null, label: "トレーニング", setLogs: [] }, ...current]);
+      setActivities((current) => [{ id: crypto.randomUUID(), actorUid: uid, targetUid: null, type: "check_in", emoji: null, createdAt: new Date() }, ...current]);
       return;
     }
     const db = firestore;
     await run(async () => {
-      await setDoc(doc(db, "sessions", `${today}_${uid}`), {
+      const batch = writeBatch(db);
+      batch.set(doc(db, "sessions", `${today}_${uid}`), {
         uid,
         date: today,
         checkInAt: serverTimestamp(),
         checkOutAt: null,
         durationMinutes: null,
         label: "トレーニング",
+        setLogs: [],
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      await setDoc(doc(db, "plans", `${dateKey()}_${uid}`), {
+      batch.set(doc(db, "plans", `${dateKey()}_${uid}`), {
         uid,
         date: dateKey(),
         status: "going",
         updatedAt: serverTimestamp(),
       }, { merge: true });
+      const activityRef = doc(collection(db, "activities"));
+      batch.set(activityRef, {
+        actorUid: uid,
+        targetUid: null,
+        type: "check_in",
+        emoji: null,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      void notifyPush(activityRef.id).catch(() => undefined);
     });
   }, [currentMember?.id, run, sessions]);
 
@@ -380,14 +522,28 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     const durationMinutes = Math.max(1, Math.round((now.getTime() - activeSession.checkInAt.getTime()) / 60_000));
     if (!firestore) {
       setSessions((current) => current.map((session) => session.id === activeSession.id ? { ...session, checkOutAt: now, durationMinutes } : session));
+      setActivities((current) => [{ id: crypto.randomUUID(), actorUid: uid, targetUid: null, type: "check_out", emoji: null, createdAt: new Date() }, ...current]);
       return;
     }
     const db = firestore;
-    await run(() => updateDoc(doc(db, "sessions", activeSession.id), {
-      checkOutAt: Timestamp.fromDate(now),
-      durationMinutes,
-      updatedAt: serverTimestamp(),
-    }));
+    await run(async () => {
+      const batch = writeBatch(db);
+      batch.update(doc(db, "sessions", activeSession.id), {
+        checkOutAt: Timestamp.fromDate(now),
+        durationMinutes,
+        updatedAt: serverTimestamp(),
+      });
+      const activityRef = doc(collection(db, "activities"));
+      batch.set(activityRef, {
+        actorUid: uid,
+        targetUid: null,
+        type: "check_out",
+        emoji: null,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      void notifyPush(activityRef.id).catch(() => undefined);
+    });
   }, [currentMember?.id, run, sessions]);
 
   const cancelCheckIn = useCallback(async () => {
@@ -491,6 +647,151 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     return success;
   }, [currentMember, run]);
 
+  const setMemberActive = useCallback(async (memberId: string, active: boolean) => {
+    if (!currentMember || currentMember.role !== "admin") {
+      setError("メンバーを管理できるのは管理者だけです。");
+      return;
+    }
+    if (memberId === currentMember.id && !active) {
+      setError("自分自身は利用停止にできません。");
+      return;
+    }
+    const target = managedMembers.find((member) => member.id === memberId);
+    if (!target) return;
+    if (!firestore) {
+      setManagedMembers((current) => current.map((member) => member.id === memberId ? { ...member, active } : member));
+      setMembers((current) => active
+        ? [...current.filter((member) => member.id !== memberId), { ...target, active: true }]
+        : current.filter((member) => member.id !== memberId));
+      return;
+    }
+    const db = firestore;
+    await run(async () => {
+      const batch = writeBatch(db);
+      batch.update(doc(db, "members", memberId), { active, updatedAt: serverTimestamp() });
+      const emailRef = doc(db, "allowedEmails", target.email.toLowerCase());
+      if (active) {
+        batch.set(emailRef, { email: target.email.toLowerCase(), invitedBy: currentMember.id, updatedAt: serverTimestamp() }, { merge: true });
+      } else {
+        batch.delete(emailRef);
+      }
+      await batch.commit();
+    });
+  }, [currentMember, managedMembers, run]);
+
+  const toggleReaction = useCallback(async (targetUid: string, emoji: string) => {
+    const uid = currentMember?.id;
+    if (!uid || uid === targetUid || !["🔥", "💪", "👏"].includes(emoji)) return;
+    const reactionId = `${dateKey()}_${targetUid}_${uid}_${emoji}`;
+    const exists = reactions.some((reaction) => reaction.id === reactionId);
+    if (!firestore) {
+      if (exists) setReactions((current) => current.filter((reaction) => reaction.id !== reactionId));
+      else setReactions((current) => [...current, { id: reactionId, date: dateKey(), actorUid: uid, targetUid, emoji, createdAt: new Date() }]);
+      return;
+    }
+    const db = firestore;
+    await run(async () => {
+      const reactionRef = doc(db, "reactions", reactionId);
+      if (exists) {
+        await deleteDoc(reactionRef);
+        return;
+      }
+      const batch = writeBatch(db);
+      batch.set(reactionRef, { date: dateKey(), actorUid: uid, targetUid, emoji, createdAt: serverTimestamp() });
+      const activityRef = doc(collection(db, "activities"));
+      batch.set(activityRef, { actorUid: uid, targetUid, type: "cheer", emoji, createdAt: serverTimestamp() });
+      await batch.commit();
+      void notifyPush(activityRef.id).catch(() => undefined);
+    });
+  }, [currentMember?.id, reactions, run]);
+
+  const markActivitiesRead = useCallback(async () => {
+    const uid = currentMember?.id;
+    const readAt = new Date();
+    if (!uid) return;
+    if (!firestore) {
+      setMembers((current) => current.map((member) => member.id === uid ? { ...member, lastReadActivityAt: readAt } : member));
+      return;
+    }
+    await updateDoc(doc(firestore, "members", uid), { lastReadActivityAt: serverTimestamp(), updatedAt: serverTimestamp() });
+  }, [currentMember?.id]);
+
+  const saveWorkoutPreset = useCallback(async (preset: WorkoutPreset): Promise<boolean> => {
+    const uid = currentMember?.id;
+    const normalized: WorkoutPreset = {
+      ...preset,
+      id: preset.id || crypto.randomUUID(),
+      name: preset.name.trim().slice(0, 30),
+      reps: Math.max(1, Math.min(100, Math.round(preset.reps))),
+      sets: Math.max(1, Math.min(20, Math.round(preset.sets))),
+      preparationSeconds: Math.max(0, Math.min(30, Number(preset.preparationSeconds))),
+      setRestSeconds: Math.max(0, Math.min(600, Number(preset.setRestSeconds))),
+      phases: preset.phases.map((phase, index) => ({
+        id: phase.id || `phase-${index + 1}`,
+        label: phase.label.trim().slice(0, 20) || "動作",
+        seconds: Math.max(0.5, Math.min(120, Number(phase.seconds))),
+        cue: tempoCues.includes(phase.cue) ? phase.cue : "hold",
+      })),
+    };
+    if (!uid || !normalized.name || normalized.phases.length === 0) {
+      setError("種目名と、1つ以上の動作を設定してください。");
+      return false;
+    }
+    if (!firestore) {
+      setPresetOverrides((current) => [...current.filter((item) => item.id !== normalized.id), normalized]);
+      return true;
+    }
+    const db = firestore;
+    let success = true;
+    await run(async () => {
+      try {
+        await setDoc(doc(db, "workoutPresets", `${uid}_${normalized.id}`), {
+          uid,
+          presetId: normalized.id,
+          name: normalized.name,
+          phases: normalized.phases,
+          reps: normalized.reps,
+          sets: normalized.sets,
+          preparationSeconds: normalized.preparationSeconds,
+          setRestSeconds: normalized.setRestSeconds,
+          builtIn: normalized.builtIn,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (presetError) {
+        success = false;
+        throw presetError;
+      }
+    });
+    return success;
+  }, [currentMember?.id, run]);
+
+  const deleteWorkoutPreset = useCallback(async (presetId: string) => {
+    const uid = currentMember?.id;
+    if (!uid) return;
+    if (!firestore) {
+      setPresetOverrides((current) => current.filter((item) => item.id !== presetId));
+      return;
+    }
+    const db = firestore;
+    await run(() => deleteDoc(doc(db, "workoutPresets", `${uid}_${presetId}`)));
+  }, [currentMember?.id, run]);
+
+  const recordExerciseSet = useCallback(async (sessionId: string, preset: WorkoutPreset, reps: number) => {
+    const uid = currentMember?.id;
+    const log = { presetId: preset.id, name: preset.name, reps: Math.max(1, reps), completedAt: new Date() };
+    if (!uid) return;
+    if (!firestore) {
+      setSessions((current) => current.map((session) => session.id === sessionId ? { ...session, setLogs: [...session.setLogs, log] } : session));
+      return;
+    }
+    const db = firestore;
+    await run(() => updateDoc(doc(db, "sessions", sessionId), {
+      setLogs: arrayUnion({ ...log, completedAt: Timestamp.fromDate(log.completedAt) }),
+      label: preset.name,
+      updatedAt: serverTimestamp(),
+    }));
+  }, [currentMember?.id, run]);
+
   const updateSession = useCallback(async (sessionId: string, checkInAt: Date, checkOutAt: Date | null, label: string): Promise<boolean> => {
     const existingSession = sessions.find((session) => session.id === sessionId);
     if (existingSession && dateKey(checkInAt) !== existingSession.date) {
@@ -539,13 +840,18 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     currentMember,
     signedInEmail: authUser?.email ?? null,
     members,
+    managedMembers,
     plans,
     sessions,
+    activities,
+    reactions,
+    workoutPresets,
     busy,
     error,
     signIn,
     signOut,
     setTodayPlan,
+    clearTodayPlan,
     checkIn,
     checkOut,
     cancelCheckIn,
@@ -553,9 +859,15 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     updateGoal,
     updatePreferences,
     inviteMember,
+    setMemberActive,
+    toggleReaction,
+    markActivitiesRead,
+    saveWorkoutPreset,
+    deleteWorkoutPreset,
+    recordExerciseSet,
     updateSession,
     deleteSession,
-  }), [authUser?.email, busy, cancelCheckIn, checkIn, checkOut, currentMember, deleteSession, error, inviteMember, members, plans, sessions, setTodayPlan, signIn, signOut, status, updateGoal, updatePreferences, updateProfile, updateSession]);
+  }), [activities, authUser?.email, busy, cancelCheckIn, checkIn, checkOut, clearTodayPlan, currentMember, deleteSession, deleteWorkoutPreset, error, inviteMember, managedMembers, markActivitiesRead, members, plans, reactions, recordExerciseSet, saveWorkoutPreset, sessions, setMemberActive, setTodayPlan, signIn, signOut, status, toggleReaction, updateGoal, updatePreferences, updateProfile, updateSession, workoutPresets]);
 
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }

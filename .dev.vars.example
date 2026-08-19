@@ -1,0 +1,2 @@
+# ローカル検証用。実際の秘密鍵JSONは .dev.vars に置き、Gitへ追加しない。
+FIREBASE_SERVICE_ACCOUNT_JSON={}
