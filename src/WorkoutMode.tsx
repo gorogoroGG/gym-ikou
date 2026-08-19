@@ -7,6 +7,7 @@ import {
   Bell,
   Check,
   ChevronRight,
+  Clock3,
   Dumbbell,
   Headphones,
   ListRestart,
@@ -18,6 +19,7 @@ import {
   RotateCcw,
   SkipForward,
   Trash2,
+  Timer,
   UsersRound,
   Volume2,
   X,
@@ -150,8 +152,9 @@ export function WorkoutPresetManager({ onClose }: { onClose: () => void }) {
 }
 
 export function WorkoutMode({ session }: { session: WorkoutSession }) {
-  const { currentMember, workoutPresets, activities, busy, checkOut, cancelCheckIn, recordExerciseSet } = useAppData();
+  const { currentMember, workoutPresets, activities, sessions, busy, checkOut, cancelCheckIn, recordExerciseSet } = useAppData();
   const [now, setNow] = useState(() => new Date());
+  const [activePane, setActivePane] = useState<"stay" | "interval">("stay");
   const [selectedId, setSelectedId] = useState(workoutPresets[0]?.id ?? "");
   const [stage, setStage] = useState<TimerStage>("idle");
   const [paused, setPaused] = useState(false);
@@ -350,17 +353,27 @@ export function WorkoutMode({ session }: { session: WorkoutSession }) {
   const phaseDuration = stage === "preparing" ? selected?.preparationSeconds ?? 1 : stage === "setRest" ? selected?.setRestSeconds ?? 1 : currentPhase?.seconds ?? 1;
   const progress = Math.max(0, Math.min(100, 100 - (remainingMs / (phaseDuration * 1_000)) * 100));
   const unread = activities.filter((activity) => activity.actorUid !== currentMember?.id && (!currentMember?.lastReadActivityAt || activity.createdAt > currentMember.lastReadActivityAt)).length;
+  const activeMemberCount = sessions.filter((item) => item.date === dateKey(now) && !item.checkOutAt).length;
+  const intervalRunning = stage !== "idle" && stage !== "complete";
 
   return <main className="training-screen">
-    <header className="training-topbar"><div><span className="live-pulse" /><p>トレーニング中<strong>{elapsedClock(session.checkInAt, now)}</strong></p></div><nav><button onClick={() => setShowPeople(true)} aria-label="みんなの様子"><UsersRound size={18} /></button><button className="training-bell" onClick={() => setShowActivities(true)} aria-label={`通知${unread ? `${unread}件` : ""}`}><Bell size={18} />{unread > 0 && <span>{Math.min(9, unread)}</span>}</button><button className="finish-training" onClick={() => setConfirmation("checkout")}>終了</button></nav></header>
+    <header className="training-topbar"><div><span className="live-pulse" /><p>チェックイン中<strong>{session.checkInAt.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })}から</strong></p></div><nav><button onClick={() => setShowPeople(true)} aria-label="みんなの様子"><UsersRound size={18} /></button><button className="training-bell" onClick={() => setShowActivities(true)} aria-label={`通知${unread ? `${unread}件` : ""}`}><Bell size={18} />{unread > 0 && <span>{Math.min(9, unread)}</span>}</button></nav></header>
 
-    {stage === "idle" ? <section className="workout-launcher">
+    <div className="training-pane-scroll">
+    {activePane === "stay" ? <section className="training-stay-home">
+      <div className="stay-heading"><p>現在の滞在時間</p><h1>{elapsedClock(session.checkInAt, now)}</h1><span><span className="live-pulse" />いまジムにいます</span></div>
+      <div className="stay-time-details"><span><small>到着時刻</small><strong>{session.checkInAt.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })}</strong></span><span><small>完了したセット</small><strong>{session.setLogs.length}</strong></span></div>
+      {intervalRunning && <button className="running-interval-card" onClick={() => setActivePane("interval")}><span><Timer size={20} /></span><p><small>インターバル実行中</small><strong>{selected?.name}</strong></p><ChevronRight size={19} /></button>}
+      <button className="stay-members-card" onClick={() => setShowPeople(true)}><span><UsersRound size={20} /></span><p><small>現在のジム</small><strong>{activeMemberCount}人がチェックイン中</strong></p><ChevronRight size={18} /></button>
+      <div className="stay-guidance"><Clock3 size={17} /><p><strong>トレーニング中はこの画面のままでOK</strong><small>テンポ機能を使うときだけ、下の「インターバル」を開いてください。</small></p></div>
+      <button className="stay-checkout" onClick={() => setConfirmation("checkout")}>ジムを出る</button>
+      <button className="cancel-training-arrival" onClick={() => setConfirmation("cancel")}>チェックインを取り消す</button>
+    </section> : stage === "idle" ? <section className="workout-launcher">
       <div className="launcher-heading"><p>今日の種目</p><h1>テンポを選んで始める</h1><span>音に合わせて、焦らず丁寧に動きましょう。</span></div>
       <div className="preset-picker">{workoutPresets.map((preset) => <button key={preset.id} className={selected?.id === preset.id ? "selected" : ""} onClick={() => setSelectedId(preset.id)}><span><Dumbbell size={17} /></span><p><strong>{preset.name}</strong><small>{preset.reps}回 × {preset.sets}セット</small></p><ChevronRight size={17} /></button>)}</div>
       {selected && <section className="selected-preset"><header><div><p>選択中</p><h2>{selected.name}</h2></div><button onClick={() => setShowPresets(true)}><Pencil size={14} />編集</button></header><div className="tempo-route">{selected.phases.map((phase, index) => <span key={phase.id} className={`cue-${phase.cue}`}><small>{index + 1}</small>{phase.label}<strong>{phase.seconds}秒</strong></span>)}</div><footer><span>準備 {selected.preparationSeconds}秒</span><span>セット休憩 {selected.setRestSeconds}秒</span></footer></section>}
       <button className="sound-test" disabled={soundTesting} onClick={() => void testSound()}><Headphones size={18} /><span><strong>{soundTesting ? "再生中…" : "イヤホンの音を確認"}</strong><small>開始前に音量を調整してください</small></span><Volume2 size={17} /></button>
       <button className="start-tempo" disabled={!selected} onClick={() => void start()}><Play size={24} fill="currentColor" /><span><small>画面を点灯したまま</small>テンポガイドを開始</span><ArrowRight size={22} /></button>
-      <button className="cancel-training-arrival" onClick={() => setConfirmation("cancel")}>チェックインを取り消す</button>
     </section> : stage === "complete" ? <section className="workout-complete">
       <span><Check size={30} /></span><p>プリセット完了</p><h1>{selected?.name}</h1><strong>{selected?.reps}回 × {selected?.sets}セット</strong><small>完了したセットを今日の記録に保存しました。</small><button onClick={resetToSelection}><Plus size={18} />別の種目を始める</button><button className="complete-checkout" onClick={() => setConfirmation("checkout")}>今日のトレーニングを終える</button>
     </section> : <section className={`tempo-player cue-${stageCue} ${paused ? "is-paused" : ""}`}>
@@ -373,7 +386,12 @@ export function WorkoutMode({ session }: { session: WorkoutSession }) {
       <button className="change-exercise" onClick={resetToSelection}><ListRestart size={16} />種目を選び直す</button>
     </section>}
 
-    <footer className="training-session-footer"><span>完了したセット <strong>{session.setLogs.length}</strong></span><span>到着 {session.checkInAt.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })}</span></footer>
+    {activePane === "interval" && <footer className="training-session-footer"><span>完了したセット <strong>{session.setLogs.length}</strong></span><span>到着 {session.checkInAt.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })}</span></footer>}
+    </div>
+    <nav className="training-tabs" aria-label="チェックイン中のメニュー">
+      <button className={activePane === "stay" ? "selected" : ""} onClick={() => setActivePane("stay")}><Clock3 size={20} /><span>滞在状況</span></button>
+      <button className={activePane === "interval" ? "selected" : ""} onClick={() => setActivePane("interval")}><Dumbbell size={20} /><span>インターバル</span>{intervalRunning && <i />}</button>
+    </nav>
     {confirmation === "checkout" && <WorkoutConfirm title="ジムを出ますか？" body="現在の時刻で終了し、完了した種目と滞在時間を保存します。" confirmLabel="ジムを出る" busy={busy} onClose={() => setConfirmation(null)} onConfirm={async () => { await checkOut(); setConfirmation(null); }} />}
     {confirmation === "cancel" && <WorkoutConfirm title="チェックインを取り消しますか？" body="間違えて到着を押した場合に使います。今回のセット記録も削除されます。" confirmLabel="記録を取り消す" danger busy={busy} onClose={() => setConfirmation(null)} onConfirm={async () => { await cancelCheckIn(); setConfirmation(null); }} />}
     {showLongStay && !confirmation && <WorkoutConfirm title="まだジムにいますか？" body="チェックインから3時間以上たっています。退出の押し忘れでなければ、そのまま続けて大丈夫です。" confirmLabel="退出を確認" busy={busy} onClose={() => setShowLongStay(false)} onConfirm={async () => { setShowLongStay(false); setConfirmation("checkout"); }} />}
