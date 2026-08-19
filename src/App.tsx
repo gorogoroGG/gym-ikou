@@ -205,7 +205,7 @@ function HomeScreen() {
   const currentMonthSessions = monthSessions(sessions, now).filter((session) => session.uid === currentId);
   const currentMinutes = currentMonthSessions.filter((session) => session.checkOutAt).reduce((sum, session) => sum + minutesForSession(session), 0);
 
-  const people = members.filter((member) => member.id !== currentId).map((member) => {
+  const allPeople = members.map((member) => {
     const todayRecord = sessions.find((session) => session.uid === member.id && session.date === today);
     const active = todayRecord && !todayRecord.checkOutAt ? todayRecord : null;
     const plan = plans.find((item) => item.uid === member.id && item.date === today);
@@ -215,13 +215,22 @@ function HomeScreen() {
     if (plan?.status === "rest") return { member, kind: "rest" as const, state: "行かない予定", detail: "今日は休む" };
     return { member, kind: "unanswered" as const, state: "まだ未回答", detail: "予定待ち" };
   });
+  const people = allPeople.filter((person) => person.member.id !== currentId);
   const groups = [
-    { id: "inside", label: "いまジム", people: people.filter((person) => person.kind === "inside") },
+    { id: "inside", label: "いまジムにいる", people: people.filter((person) => person.kind === "inside") },
     { id: "going", label: "行く予定", people: people.filter((person) => person.kind === "going") },
-    { id: "complete", label: "完了", people: people.filter((person) => person.kind === "complete") },
-    { id: "other", label: "休み・未回答", people: people.filter((person) => person.kind === "rest" || person.kind === "unanswered") },
+    { id: "complete", label: "ジムから帰った", people: people.filter((person) => person.kind === "complete") },
+    { id: "rest", label: "今日は行かない", people: people.filter((person) => person.kind === "rest") },
+    { id: "unanswered", label: "まだ未回答", people: people.filter((person) => person.kind === "unanswered") },
   ];
-  const goingCount = people.filter((person) => ["inside", "complete", "going"].includes(person.kind)).length + (todaySession || currentStatus === "going" ? 1 : 0);
+  const statusBoard = [
+    { id: "rest", label: "今日は行かない", shortLabel: "休み", icon: TimerReset, people: allPeople.filter((person) => person.kind === "rest") },
+    { id: "going", label: "行く予定", shortLabel: "予定", icon: ArrowRight, people: allPeople.filter((person) => person.kind === "going") },
+    { id: "inside", label: "いまジムにいる", shortLabel: "滞在中", icon: Dumbbell, people: allPeople.filter((person) => person.kind === "inside") },
+    { id: "complete", label: "ジムから帰った", shortLabel: "完了", icon: Check, people: allPeople.filter((person) => person.kind === "complete") },
+  ];
+  const unansweredPeople = allPeople.filter((person) => person.kind === "unanswered");
+  const answeredCount = allPeople.filter((person) => person.kind !== "unanswered").length;
   const unreadCount = activities.filter((activity) => activity.actorUid !== currentId && (!currentMember?.lastReadActivityAt || activity.createdAt > currentMember.lastReadActivityAt)).length;
   const dateLabel = `${now.getMonth() + 1}月${now.getDate()}日　${weekdayLabels[now.getDay()]}曜日`;
 
@@ -293,9 +302,20 @@ function HomeScreen() {
       <section className="section-block">
         <div className="section-title">
           <div><span className="mini-live" /><h2>今日のメンバー</h2></div>
-          <span className="count-pill">{goingCount}人が行く予定</span>
+          <span className="count-pill">回答 {answeredCount}/{members.length}人</span>
         </div>
-        <div className="member-groups">
+        <div className="status-board" aria-label="今日のメンバー状況">
+          {statusBoard.map((group) => {
+            const StatusIcon = group.icon;
+            return <section className={`status-board-card status-${group.id}`} key={group.id}>
+              <header><span><StatusIcon size={17} /></span><p><small>{group.shortLabel}</small><strong>{group.label}</strong></p><b>{group.people.length}</b></header>
+              <div>{group.people.map((person) => <span className="status-person-chip" key={person.member.id}><Avatar member={person.member} size="small" /><em>{person.member.name}{person.member.id === currentId ? "（自分）" : ""}</em></span>)}{group.people.length === 0 && <small className="status-empty">該当者なし</small>}</div>
+            </section>;
+          })}
+        </div>
+        {unansweredPeople.length > 0 && <div className="unanswered-strip"><MoreHorizontal size={16} /><span>未回答</span><div>{unansweredPeople.map((person) => <span key={person.member.id}><Avatar member={person.member} size="small" />{person.member.name}</span>)}</div></div>}
+        <div className="status-flow-hint" aria-hidden="true"><span>予定</span><i /><span>ジムにいる</span><i /><span>帰宅</span></div>
+        <div className="member-groups status-details">
           {groups.filter((group) => group.people.length > 0).map((group) => <section className={`member-group group-${group.id}`} key={group.id}>
             <header><strong>{group.label}</strong><span>{group.people.length}</span></header>
             <div>{group.people.map((person) => {
@@ -663,6 +683,7 @@ function SettingsScreen() {
         <div><span className="setting-icon"><Clock3 size={19} /></span><p><strong>予定のリマインド</strong><small>予定時刻の30分前</small></p><Toggle disabled={busy} on={currentMember.preferences.planReminder} onChange={(next) => void updatePreferences({ planReminder: next })} /></div>
         <div><span className="setting-icon"><Trophy size={19} /></span><p><strong>週間レポート</strong><small>毎週日曜日にお知らせ</small></p><Toggle disabled={busy} on={currentMember.preferences.weeklyReport} onChange={(next) => void updatePreferences({ weeklyReport: next })} /></div>
       </section>
+      <div className="notification-events"><p>通知される変更</p><div><span className="event-going"><ArrowRight size={14} />行く予定</span><span className="event-rest"><TimerReset size={14} />行かない</span><span className="event-inside"><Dumbbell size={14} />ジム到着</span><span className="event-complete"><Check size={14} />ジム退出</span></div><small>自分以外のメンバーが状態を変えたときに届きます。iPhoneではホーム画面に追加したアプリから設定してください。</small></div>
       {pushError && <p className="push-error">{pushError}</p>}
 
       <p className="settings-label">トレーニング</p>

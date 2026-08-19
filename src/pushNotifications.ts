@@ -1,6 +1,6 @@
 import { deleteDoc, doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { getMessaging, getToken, isSupported, onMessage, type Messaging } from "firebase/messaging";
-import { firebaseApp, firebaseAuth, firestore, isFirebaseHostingOrigin } from "./firebase";
+import { firebaseApp, firebaseAuth, firestore } from "./firebase";
 
 export type PushState = "unsupported" | "unconfigured" | "default" | "denied" | "enabled";
 
@@ -27,7 +27,7 @@ export async function pushState(): Promise<PushState> {
 }
 
 export async function enablePushNotifications(uid: string, enabled = true): Promise<PushState> {
-  if (!firebaseApp || !firestore || !vapidKey || (!isFirebaseHostingOrigin && location.hostname !== "localhost" && location.hostname !== "127.0.0.1")) return "unconfigured";
+  if (!firebaseApp || !firestore || !vapidKey || !window.isSecureContext) return "unconfigured";
   const messaging = await messagingInstance();
   if (!messaging) return "unsupported";
   const permission = await Notification.requestPermission();
