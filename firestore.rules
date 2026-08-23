@@ -40,8 +40,8 @@ service cloud.firestore {
     }
 
     match /allowedEmails/{email} {
-      allow get: if signedIn() && request.auth.token.email == email;
-      allow list: if false;
+      allow get: if isAdmin() || (signedIn() && request.auth.token.email == email);
+      allow list: if isAdmin();
       allow create, update, delete: if isAdmin();
     }
 

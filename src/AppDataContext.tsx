@@ -81,6 +81,7 @@ interface AppDataValue {
   reactions: CheerReaction[];
   workoutPresets: WorkoutPreset[];
   groupInvites: GroupInvite[];
+  allowedEmails: string[];
   hasPendingInvite: boolean;
   busy: boolean;
   error: string | null;
@@ -97,6 +98,8 @@ interface AppDataValue {
   createGroupInvite: (label: string, maxUses: number, validDays: number) => Promise<string | null>;
   getGroupInviteUrl: (inviteId: string) => Promise<string | null>;
   revokeGroupInvite: (inviteId: string) => Promise<void>;
+  addAllowedEmail: (email: string) => Promise<boolean>;
+  removeAllowedEmail: (email: string) => Promise<void>;
   setMemberActive: (memberId: string, active: boolean) => Promise<void>;
   toggleReaction: (targetUid: string, emoji: string) => Promise<void>;
   markActivitiesRead: () => Promise<void>;
@@ -329,11 +332,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [reactions, setReactions] = useState<CheerReaction[]>([]);
   const [presetOverrides, setPresetOverrides] = useState<WorkoutPreset[]>([]);
   const [groupInvites, setGroupInvites] = useState<GroupInvite[]>([]);
+  const [allowedEmails, setAllowedEmails] = useState<string[]>([]);
   const [hasPendingInvite, setHasPendingInvite] = useState(() => Boolean(inviteTokenFromBrowser()));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const unsubscribeData = useRef<Array<() => void>>([]);
   const unsubscribeInvites = useRef<() => void>(() => undefined);
+  const unsubscribeAllowedEmails = useRef<() => void>(() => undefined);
 
   const clearSubscriptions = useCallback(() => {
     unsubscribeData.current.forEach((unsubscribe) => unsubscribe());
@@ -470,15 +475,28 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     unsubscribeInvites.current();
     unsubscribeInvites.current = () => undefined;
+    unsubscribeAllowedEmails.current();
+    unsubscribeAllowedEmails.current = () => undefined;
     if (!firestore || currentMember?.role !== "admin") {
       setGroupInvites([]);
+      setAllowedEmails([]);
       return;
     }
     const invitesQuery = query(collection(firestore, "groupInvites"), orderBy("createdAt", "desc"), limit(30));
+    const allowedEmailsQuery = query(collection(firestore, "allowedEmails"));
     unsubscribeInvites.current = onSnapshot(invitesQuery, (snapshot) => {
       setGroupInvites(snapshot.docs.map((item) => groupInviteFromDoc(item.id, item.data())));
     }, (snapshotError) => setError(friendlyError(snapshotError)));
-    return () => unsubscribeInvites.current();
+    unsubscribeAllowedEmails.current = onSnapshot(allowedEmailsQuery, (snapshot) => {
+      setAllowedEmails(snapshot.docs
+        .map((item) => String(item.data().email ?? item.id).trim().toLowerCase())
+        .filter(Boolean)
+        .sort((left, right) => left.localeCompare(right)));
+    }, (snapshotError) => setError(friendlyError(snapshotError)));
+    return () => {
+      unsubscribeInvites.current();
+      unsubscribeAllowedEmails.current();
+    };
   }, [currentMember?.role]);
 
   const run = useCallback(async (operation: () => Promise<void>) => {
@@ -782,6 +800,51 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     await run(() => updateDoc(doc(db, "groupInvites", inviteId), { active: false, updatedAt: serverTimestamp() }));
   }, [currentMember, run]);
 
+  const addAllowedEmail = useCallback(async (email: string): Promise<boolean> => {
+    if (!currentMember || currentMember.role !== "admin") {
+      setError("メールアドレスを登録できるのは管理者だけです。");
+      return false;
+    }
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setError("正しいメールアドレスを入力してください。");
+      return false;
+    }
+    if (!firestore) {
+      setAllowedEmails((current) => current.includes(normalizedEmail) ? current : [...current, normalizedEmail].sort());
+      return true;
+    }
+    const db = firestore;
+    let success = false;
+    await run(async () => {
+      await setDoc(doc(db, "allowedEmails", normalizedEmail), {
+        email: normalizedEmail,
+        invitedBy: currentMember.id,
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+      success = true;
+    });
+    return success;
+  }, [currentMember, run]);
+
+  const removeAllowedEmail = useCallback(async (email: string) => {
+    if (!currentMember || currentMember.role !== "admin") {
+      setError("メールアドレスの登録を取り消せるのは管理者だけです。");
+      return;
+    }
+    const normalizedEmail = email.trim().toLowerCase();
+    if (managedMembers.some((member) => member.active && member.email.toLowerCase() === normalizedEmail)) {
+      setError("参加中のメンバーは「いつものメンバー」から利用停止にしてください。");
+      return;
+    }
+    if (!firestore) {
+      setAllowedEmails((current) => current.filter((item) => item !== normalizedEmail));
+      return;
+    }
+    const db = firestore;
+    await run(() => deleteDoc(doc(db, "allowedEmails", normalizedEmail)));
+  }, [currentMember, managedMembers, run]);
+
   const setMemberActive = useCallback(async (memberId: string, active: boolean) => {
     if (!currentMember || currentMember.role !== "admin") {
       setError("メンバーを管理できるのは管理者だけです。");
@@ -982,6 +1045,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     reactions,
     workoutPresets,
     groupInvites,
+    allowedEmails,
     hasPendingInvite,
     busy,
     error,
@@ -998,6 +1062,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     createGroupInvite,
     getGroupInviteUrl,
     revokeGroupInvite,
+    addAllowedEmail,
+    removeAllowedEmail,
     setMemberActive,
     toggleReaction,
     markActivitiesRead,
@@ -1006,7 +1072,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     recordExerciseSet,
     updateSession,
     deleteSession,
-  }), [activities, authUser?.email, busy, cancelCheckIn, checkIn, checkOut, clearTodayPlan, createGroupInvite, currentMember, deleteSession, deleteWorkoutPreset, error, getGroupInviteUrl, groupInvites, hasPendingInvite, managedMembers, markActivitiesRead, members, plans, reactions, recordExerciseSet, revokeGroupInvite, saveWorkoutPreset, sessions, setMemberActive, setTodayPlan, signIn, signOut, status, toggleReaction, updateGoal, updatePreferences, updateProfile, updateSession, workoutPresets]);
+  }), [activities, addAllowedEmail, allowedEmails, authUser?.email, busy, cancelCheckIn, checkIn, checkOut, clearTodayPlan, createGroupInvite, currentMember, deleteSession, deleteWorkoutPreset, error, getGroupInviteUrl, groupInvites, hasPendingInvite, managedMembers, markActivitiesRead, members, plans, reactions, recordExerciseSet, removeAllowedEmail, revokeGroupInvite, saveWorkoutPreset, sessions, setMemberActive, setTodayPlan, signIn, signOut, status, toggleReaction, updateGoal, updatePreferences, updateProfile, updateSession, workoutPresets]);
 
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }

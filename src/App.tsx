@@ -16,6 +16,7 @@ import {
   Link2,
   LogIn,
   LogOut,
+  MailPlus,
   MapPin,
   Minus,
   MoreHorizontal,
@@ -612,6 +613,59 @@ function MemberManagement({ onClose }: { onClose: () => void }) {
   );
 }
 
+function AllowedEmailManager({ onClose }: { onClose: () => void }) {
+  const { currentMember, managedMembers, allowedEmails, busy, addAllowedEmail, removeAllowedEmail } = useAppData();
+  const [email, setEmail] = useState("");
+  const [message, setMessage] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  if (currentMember?.role !== "admin") return null;
+
+  const register = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setMessage(null);
+    setLocalError(null);
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      setLocalError("正しいメールアドレスを入力してください。");
+      return;
+    }
+    if (allowedEmails.includes(normalizedEmail)) {
+      setLocalError("このメールアドレスは登録済みです。");
+      return;
+    }
+    if (await addAllowedEmail(normalizedEmail)) {
+      setEmail("");
+      setMessage(`${normalizedEmail} を登録しました。`);
+    } else {
+      setLocalError("登録できませんでした。通信を確認して、もう一度お試しください。");
+    }
+  };
+
+  return (
+    <div className="modal-backdrop allowed-email-backdrop" role="presentation" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}>
+      <section className="allowed-email-manager" role="dialog" aria-modal="true" aria-labelledby="allowed-email-title">
+        <header><div><p>管理者専用</p><h2 id="allowed-email-title">ログイン許可メール</h2></div><button onClick={onClose} aria-label="閉じる"><X size={20} /></button></header>
+        <p className="manager-note">友達がGoogleログインで使うメールアドレスを登録してください。登録後、友達には通常のアプリURLからログインしてもらいます。</p>
+        <form className="allowed-email-form" onSubmit={(event) => void register(event)}>
+          <label>友達のメールアドレス<input type="email" inputMode="email" autoComplete="email" autoCapitalize="none" autoCorrect="off" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="friend@example.com" /></label>
+          <button disabled={busy || !email.trim()} type="submit">{busy ? <LoaderCircle className="spin" size={17} /> : <MailPlus size={17} />}ログインを許可する</button>
+          <small>Gmail以外でも、そのメールアドレスでGoogleアカウントを作っていれば利用できます。</small>
+        </form>
+        {message && <p className="allowed-email-success" role="status"><Check size={15} />{message}</p>}
+        {localError && <p className="allowed-email-error" role="alert">{localError}</p>}
+        <div className="allowed-email-list">
+          <h3>許可済み <span>{allowedEmails.length}</span></h3>
+          {allowedEmails.map((allowedEmail) => {
+            const member = managedMembers.find((item) => item.email.toLowerCase() === allowedEmail);
+            return <article key={allowedEmail}><div><strong>{allowedEmail}</strong><small>{member?.active ? `${member.name}・参加済み` : member ? `${member.name}・利用停止中` : "ログイン待ち"}</small></div>{!member?.active && <button disabled={busy} onClick={() => void removeAllowedEmail(allowedEmail)}>取り消す</button>}</article>;
+          })}
+          {allowedEmails.length === 0 && <p className="empty-row">まだ許可したメールアドレスはありません。</p>}
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function GroupInviteManager({ onClose }: { onClose: () => void }) {
   const { currentMember, managedMembers, groupInvites, busy, createGroupInvite, getGroupInviteUrl, revokeGroupInvite } = useAppData();
   const [label, setLabel] = useState("友達グループ");
@@ -689,6 +743,7 @@ function SettingsScreen() {
   const [showGroupInvites, setShowGroupInvites] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
+  const [showAllowedEmails, setShowAllowedEmails] = useState(false);
   const [showWorkoutPresets, setShowWorkoutPresets] = useState(false);
   const [pushStatus, setPushStatus] = useState<PushState>("default");
   const [pushBusy, setPushBusy] = useState(false);
@@ -755,6 +810,7 @@ function SettingsScreen() {
       <p className="settings-label">グループ</p>
       <section className="settings-list compact">
         <button onClick={() => setShowMembers(true)}><span className="setting-icon"><UsersRound size={19} /></span><p><strong>いつものメンバー</strong><small>{members.length}人が参加中{currentMember.role === "admin" ? "・管理できます" : ""}</small></p><ChevronRight size={18} /></button>
+        {currentMember.role === "admin" && <button onClick={() => setShowAllowedEmails(true)}><span className="setting-icon"><MailPlus size={19} /></span><p><strong>ログイン許可メール</strong><small>友達のメールアドレスを事前登録</small></p><ChevronRight size={18} /></button>}
         <button onClick={() => setShowGroupInvites(true)}><span className="setting-icon"><Link2 size={19} /></span><p><strong>グループ招待リンク</strong><small>{currentMember.role === "admin" ? "同じURLでまとめて招待" : "招待リンクは管理者が作成します"}</small></p><ChevronRight size={18} /></button>
       </section>
 
@@ -762,6 +818,7 @@ function SettingsScreen() {
       <p className="version">身内専用・試作版</p>
       {showProfile && <ProfileEditor onClose={() => setShowProfile(false)} />}
       {showMembers && <MemberManagement onClose={() => setShowMembers(false)} />}
+      {showAllowedEmails && currentMember.role === "admin" && <AllowedEmailManager onClose={() => setShowAllowedEmails(false)} />}
       {showGroupInvites && <GroupInviteManager onClose={() => setShowGroupInvites(false)} />}
       {showWorkoutPresets && <WorkoutPresetManager onClose={() => setShowWorkoutPresets(false)} />}
     </main>
@@ -779,7 +836,7 @@ function AccessScreen({ kind }: { kind: "login" | "pending" | "loading" | "error
         <div className="access-brand">ジム行く？</div>
         {kind === "loading" && <><LoaderCircle className="spin access-loader" size={28} /><h1>読み込んでいます</h1><p>メンバー情報を確認しています。</p></>}
         {kind === "login" && <><span className="access-icon"><Dumbbell size={25} /></span><h1>{hasPendingInvite ? <>招待を受け取りました。<br />グループに参加しよう。</> : <>いつものメンバーで<br />ジムを続けよう。</>}</h1><p>{hasPendingInvite ? "Googleでログインすると、そのままメンバー登録が完了します。メールアドレスを管理者へ伝える必要はありません。" : "最初の1回だけログインしてください。次回からは、開くとすぐ自分の画面が表示されます。"}</p>{isGitHubPages && isInstalled && firebaseHostingUrl ? <div className="pwa-move-notice"><strong>iPhone版の公開先が変わりました</strong><p>下のボタンから開き直し、Safariの共有メニューで「ホーム画面に追加」してください。</p><a href={`${firebaseHostingUrl}${window.location.hash}`}>iPhone用ページを開く</a></div> : <button disabled={busy} className="google-button" onClick={() => void signIn()}><LogIn size={18} />{hasPendingInvite ? "Googleでログインして参加" : "Googleでログイン"}</button>}{error && <p className="access-error" role="alert">{error}</p>}</>}
-        {kind === "pending" && <><span className="access-icon"><ShieldCheck size={25} /></span><h1>{error ? "この招待では参加できません" : "メンバー登録待ちです"}</h1><p>{error ?? <><strong>{signedInEmail}</strong> を管理者の許可リストへ追加すると利用できます。</>}</p><button className="secondary-button" onClick={() => void signOut()}>別のアカウントを使う</button></>}
+        {kind === "pending" && <><span className="access-icon"><ShieldCheck size={25} /></span><h1>{error ? "この招待では参加できません" : "メンバー登録待ちです"}</h1><p>{error ?? <><strong>{signedInEmail}</strong> を管理者の許可リストへ追加すると利用できます。</>}</p><button className="google-button" onClick={() => window.location.reload()}>登録を確認する</button><button className="secondary-button access-secondary-action" onClick={() => void signOut()}>別のアカウントを使う</button></>}
         {kind === "error" && <><span className="access-icon"><WifiOff size={25} /></span><h1>読み込めませんでした</h1><p>{error}</p><button className="secondary-button" onClick={() => window.location.reload()}>もう一度読み込む</button></>}
       </main>
     </div>
